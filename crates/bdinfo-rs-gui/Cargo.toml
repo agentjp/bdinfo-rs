@@ -159,6 +159,16 @@ lto = true
 codegen-units = 1
 strip = true
 
+# No debug info for third-party crates in dev and test builds — the same
+# trade-off, and its rationale, as the root Cargo.toml's
+# `[profile.dev.package."*"]`. `bdinfo-rs-core` is a path dependency, not a
+# member, so `"*"` would match it; the second table keeps its debug info.
+[profile.dev.package."*"]
+debug = "none"
+
+[profile.dev.package.bdinfo-rs-core]
+debug = "full"
+
 # Maximal-FEASIBLE strictness (Posture C, mirroring the wasm crate's Posture B) —
 # but this crate KEEPS `forbid(unsafe_code)`: a native iced app needs no `unsafe`
 # in our own code. Everywhere else it is held to the core's posture: clippy
