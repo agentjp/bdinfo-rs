@@ -149,6 +149,14 @@ panic = "abort" # drop unwind tables (smaller). The CLI aborts on the panics the
 # profile, so this only affects the shipped binary.
 strip = true
 
+# Dev and test builds (and the llvm-cov builds, which use them) carry no debug
+# info for third-party crates: it is most of the build cache's size, and nothing
+# reads it — coverage uses its own instrumentation, not debug info. The cost is
+# that a backtrace through a dependency loses its file:line. `"*"` matches every
+# non-member package, so the workspace's own crates keep full debug info.
+[profile.dev.package."*"]
+debug = "none"
+
 # Dedicated profile for `cargo mt` (cargo-mutants): inherits `test` (same
 # opt/codegen/panic) but drops debug info — mutants never reads it, and
 # skipping it speeds up the hundreds of incremental rebuilds. Don't reuse
