@@ -1,15 +1,16 @@
 name: fuzz
 
 # The DISCOVERY half of the adversarial tier: fresh (mutating) fuzz runs over
-# every libFuzzer target at both shipped pointer widths — nightly, and again on
-# every v* release tag. cargo-fuzz / libFuzzer need a nightly toolchain and have
-# no Windows MSVC support, so this runs on Linux only; the local mirror is
+# every libFuzzer target at both shipped pointer widths — nightly when the code
+# under test needs it, and on every v* release tag. cargo-fuzz / libFuzzer need
+# a nightly toolchain and have no Windows MSVC support, so this runs on Linux
+# only; the local mirror is
 # scripts/fuzz-docker.{ps1,sh} (Windows via Docker) — the guards, the arches and
 # the per-target discovery flags here match it, both sides reading
 # fuzz/targets.txt. The fast per-PR/push leg — replaying the committed seed
 # corpus with -runs=0 (the `corpus replay (regression gate, <arch>)` checks) —
-# lives in core.yml as a plan-gated job on the `fuzz` area; the daily sweep
-# re-runs it ungated.
+# lives in core.yml as a plan-gated job on the `fuzz` area; sweep.yml re-runs
+# it ungated.
 #
 # TWO POINTER WIDTHS, ONE CORPUS. The npm package compiles bdinfo-rs-core to
 # wasm32-unknown-unknown, where `usize` is 32 bits, so every checked_* offset
@@ -35,26 +36,27 @@ name: fuzz
 # 2 vCPU / 8 GB on a private one — the public figure is the one that applies here
 # and the one that is easy to get wrong — so a single-process leg used a quarter
 # of the machine. Buying the other three cores buys executions INSIDE the
-# existing budget, which is the direction the cadence measurement below points;
-# raising FUZZ_SECONDS instead would push against it.
+# existing per-leg budget instead of lengthening every leg.
 #
-# CADENCE: an unconditional nightly FLOOR plus extra slots selected at run time
-# by the FUZZ_SCHEDULE repository variable, so retuning how often the pass runs
-# is a variable edit rather than a pull request. What forces the frequency is
-# not the fuzzer but the corpus cache below. This repository's Actions cache
-# store sits at 9.9-11.4 GB against GitHub's 10 GB limit, so LRU eviction runs
-# whenever merges write new build caches, and an entry touched once a day is the
-# LRU tail: measured 2026-08-07..12, the accumulated corpus compounded from
-# 30,373 to 47,303 units beyond the committed seeds over four quiet days, and
-# one merge-heavy day (fourteen dependency pull requests merged inside two
-# hours) erased it — the next pass restored 3,461. An entry re-saved every 3 h
-# is never the tail. Fuzzing independently has diminishing returns within a run
-# and compounding returns across runs, so frequent short runs beat rare long
-# ones once the corpus persists; and a weekly schedule would fail outright,
-# since GitHub evicts a cache unused for 7 days and a cron here fires late by
-# anything from half an hour to four (the schedule block below carries the
-# measurement) — the jitter that turns "rides the eviction boundary" into
-# "crossed it".
+# CADENCE: one nightly slot, skipped when the code under test was already
+# fuzzed. The `targets` job builds a PASS MARKER key from the git object ids of
+# everything a pass exercises (crates/bdinfo-rs-core, fuzz/, .github/pins.env,
+# rust-toolchain.toml) and a 4-day window counted from the Unix epoch, and a
+# scheduled run whose key is already in the Actions cache skips its legs. So
+# every night on which that code changed gets a pass, and unchanged code gets
+# one pass per 4-day window.
+#
+# What sets the 4 days is the corpus cache below, not the fuzzer. GitHub evicts
+# a cache entry not accessed for 7 days; a pass in every 4-day window, plus the
+# cron's lateness (the schedule block carries the measurement), re-saves each
+# corpus entry well inside that limit. Eviction can still come sooner when the
+# repository's 10 GB cache store is full: measured 2026-08-07..12, the
+# accumulated corpus grew from 30,373 to 47,303 units beyond the committed
+# seeds over four quiet days, and one merge-heavy day (fourteen dependency pull
+# requests merged inside two hours) erased it. The 90-day artifact fallback in
+# the `deep` job is the recovery for either eviction. More frequent passes buy
+# nothing measurable: 754 scheduled passes from 2026-08-16 to 2026-11-18, 715
+# of them on unchanged code, found no crash.
 #
 # CORPUS GROWTH IS HUMAN-GATED: a leg that accumulated units reaching coverage
 # the committed seeds do not uploads exactly those units as an artifact, and the
@@ -71,36 +73,19 @@ on:
   push:
     tags: ['v*']
   schedule:
-    # Every candidate slot is declared here and only some of them fuzz: GitHub
-    # resolves `on.schedule` from the default branch, where a repository
-    # variable cannot reach, so the selection happens in the `targets` job's
-    # `if` below and FUZZ_SCHEDULE holds the extra slots to honour. 21:11 is the
-    # floor and fires whatever the variable says. Each string is compared
-    # char-for-char against github.event.schedule, so these lines, that
-    # condition's literals and the variable's elements must stay byte-identical.
-    #
-    # The hours are the REQUEST, not the firing time, and how late a slot fires
+    # The hour is the REQUEST, not the firing time, and how late a cron fires
     # differs between the workflows in this repository — sweep.yml's header
-    # records 2 h 17 m to 4 h 00 m over n=11 days for its own cron, which is not
-    # this file's distribution. Measured on this workflow's ten scheduled runs
-    # from 2026-08-03 to 2026-08-12: nine fired 29 to 68 minutes late and one
-    # (2026-08-06) fired 3 h 51 m late. So 21:11 UTC usually starts inside the
-    # 21:40-22:20 window, and 03:11 usually starts inside 03:40-04:20 — well
-    # ahead of the 05:37 daily sweep. It is the rare outlier that puts 03:11
-    # near 07:00, alongside that sweep's ~20-job mutation fleet, which is the
-    # account's concurrent-job ceiling — accepted deliberately: the two queue
-    # against each other, which costs wall time, not runner minutes (unmetered
-    # on a public repository).
-    - cron: "11 0 * * *"
-    - cron: "11 3 * * *"
-    - cron: "11 6 * * *"
-    - cron: "11 9 * * *"
-    - cron: "11 12 * * *"
-    - cron: "11 15 * * *"
-    - cron: "11 18 * * *"
-    - cron: "11 21 * * *" # the floor
+    # records its own cron's lag, which is not this file's distribution.
+    # Measured on this workflow's ten scheduled runs from 2026-08-03 to
+    # 2026-08-12: nine fired 29 to 68 minutes late and one (2026-08-06) fired
+    # 3 h 51 m late. So 21:11 UTC usually starts inside the 21:40-22:20 window.
+    - cron: "11 21 * * *"
   workflow_dispatch:
     inputs:
+      as_scheduled:
+        description: "Treat this run as a scheduled pass: apply the skip gate and save the pass marker."
+        type: boolean
+        default: false
       seconds:
         description: Per-target fresh-fuzz budget in seconds
         default: "300"
@@ -138,29 +123,67 @@ jobs:
   # per-target discovery flags and that scripts/fuzz-docker.sh and core.yml's
   # replay job read. Adding a target is then two edits (its [[bin]] in
   # fuzz/Cargo.toml and a row there), not four.
+  #
+  # It is also THE SKIP GATE for the whole pass (the header's CADENCE note says
+  # why): `run` is 'false' only on a GATED run — a scheduled one, or a dispatch
+  # with `as_scheduled` set — whose pass-marker key is already in the cache.
+  # Tag pushes and plain dispatches always fuzz. `deep` and `report` both key
+  # on `run`; `pass-marker` saves the key after a gated run whose legs all
+  # passed.
   targets:
     name: read the target list
-    # THE SCHEDULE GATE for the whole pass — `deep` and `report` both need this
-    # job, so a slot this condition rejects skips all three. FUZZ_SCHEDULE is a
-    # JSON array of the cron strings declared above that are to fuzz; unset or
-    # empty, only the floor runs.
-    #
-    # The clause order is load-bearing, because GitHub expressions short-circuit
-    # `||`: tag pushes and dispatches pass before the variable is read at all,
-    # then the floor passes before fromJSON can reach it. A malformed
-    # FUZZ_SCHEDULE therefore reds only the extra slots' firings — visibly, in
-    # the run list — while the nightly floor keeps fuzzing.
-    if: >-
-      github.event_name != 'schedule' ||
-      github.event.schedule == '11 21 * * *' ||
-      contains(fromJSON(vars.FUZZ_SCHEDULE || '[]'), github.event.schedule)
     runs-on: ubuntu-latest
+    env:
+      GATED: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.as_scheduled) }}
     outputs:
       list: ${{ steps.read.outputs.list }}
+      key: ${{ steps.key.outputs.key }}
+      run: ${{ steps.gate.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The shape of the sweep's tree-hash marker in
+      # .github/actions/mutate-crate (compute key → restore lookup-only → save
+      # after a green pass), with a time window appended: the window is what
+      # makes unchanged code fuzz again once per 4 days instead of never. The
+      # hash covers every input a pass exercises — the parser crate, the fuzz
+      # workspace (harnesses, targets.txt, seed corpus, lockfile), the pinned
+      # NIGHTLY and cargo-fuzz in pins.env, and the stable toolchain the
+      # workspace builds with. Keep the format stable: a changed key format
+      # orphans the saved markers, which costs one extra pass, nothing worse.
+      - name: Compute the pass-marker key
+        id: key
+        run: |
+          hashes=$(git rev-parse HEAD:crates/bdinfo-rs-core HEAD:fuzz HEAD:.github/pins.env HEAD:rust-toolchain.toml)
+          echo "$hashes"
+          window=$(( $(date -u +%s) / 86400 / 4 ))
+          key="fuzz-pass-$(echo "$hashes" | sha256sum | cut -d' ' -f1)-$window"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "pass marker: $key"
+
+      - name: Look up the pass marker
+        id: marker
+        if: env.GATED == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .fuzz-pass
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Decide whether to fuzz
+        id: gate
+        env:
+          HIT: ${{ steps.marker.outputs.cache-hit }}
+        run: |
+          if [ "$GATED" = true ] && [ "$HIT" = true ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "this code was already fuzzed in the current 4-day window — skipping the pass"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "fuzzing (gated=$GATED, marker hit=${HIT:-false})"
+          fi
 
       - name: Read fuzz/targets.txt
         id: read
@@ -177,16 +200,21 @@ jobs:
   # per-target time budget is deliberately an unequal experiment rather than an
   # accident.
   #
-  # 15 targets x 2 arches is 30 legs against the Free plan's 20 concurrent jobs,
-  # so the last legs QUEUE rather than run — deliberately, and it costs wall
-  # time, not runner minutes (which are unmetered on a public repository). The
-  # alternative, folding both arches into one leg, was rejected: it would double
-  # each leg's wall time anyway AND make the crash-classification path — the one
-  # this repository has already had silently disarmed once — read two runs out of
-  # one log. This shape leaves every leg's internals exactly as they were.
+  # 15 targets x 2 arches is 30 legs against the Free plan's 20 concurrent
+  # jobs, and `max-parallel` holds the pass to 10 of them at a time. Thirty legs
+  # starting together held the account at its concurrency limit and delayed
+  # pull-request jobs: measured over 2026-08-16..11-18, PR runs that overlapped
+  # a fuzz pass took a median 11.9 minutes, against 6.7 for the rest. The
+  # queueing costs this pass wall time, not runner minutes (which are unmetered
+  # on a public repository). The alternative, folding both arches into one leg,
+  # was rejected: it would double each leg's wall time anyway AND make the
+  # crash-classification path — the one this repository has already had
+  # silently disarmed once — read two runs out of one log.
   deep:
     name: fuzz ${{ matrix.target }} (${{ matrix.arch }})
     needs: [targets]
+    # Fails open: anything but an explicit 'false' from the skip gate fuzzes.
+    if: needs.targets.outputs.run != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # A job-level block REPLACES the workflow's top-level one rather than adding
@@ -198,6 +226,7 @@ jobs:
       actions: read
     strategy:
       fail-fast: false
+      max-parallel: 10
       matrix:
         target: ${{ fromJSON(needs.targets.outputs.list) }}
         arch: [x86_64, i686]
@@ -306,8 +335,8 @@ jobs:
       # The PATH is what the cache's entry version is computed from, so it must
       # stay `fuzz/accumulated/<target>`: putting each arch in a subdirectory
       # would make every pre-arch entry unrestorable and silently reset discovery
-      # to the committed seeds — the exact failure the nightly cadence exists to
-      # avoid. The bare `fuzz-corpus-<target>-` restore key below is what carries
+      # to the committed seeds — the exact failure this cache exists to avoid.
+      # The bare `fuzz-corpus-<target>-` restore key below is what carries
       # those entries across, and it keeps working afterwards as the fallback for
       # a width that has no entry of its own yet.
       #
@@ -871,6 +900,30 @@ jobs:
           echo "$TARGET/$ARCH exited $RC — see the crash issue and the fuzz-result-$TARGET-$ARCH artifact"
           exit 1
 
+  # Saves the pass marker the `targets` job looked up, so the next gated run in
+  # the same 4-day window on the same code skips. Only after every leg
+  # succeeded, so a marker attests a clean pass, and only on gated runs: a tag
+  # pass fuzzes whatever the marker says, and a cache entry it saved would be
+  # scoped to the tag, where no gated run can read it. Needs no checkout: the
+  # key travels as an output and the file's content is irrelevant.
+  pass-marker:
+    name: save the pass marker
+    needs: [targets, deep]
+    if: >-
+      needs.deep.result == 'success' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.as_scheduled))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write the marker
+        run: echo ok > .fuzz-pass
+
+      - name: Save the marker
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .fuzz-pass
+          key: ${{ needs.targets.outputs.key }}
+
   # One issue per distinct crash signature, plus ONE rolling issue for corpus
   # growth. Modelled on sweep.yml's report job — same `gh label create --force`,
   # same edit-or-create over an open-issue lookup — with a different
@@ -887,12 +940,12 @@ jobs:
   report:
     name: crash + growth issues
     needs: [targets, deep]
-    # Keyed on `targets`, because a slot its schedule gate rejects skips the
-    # legs too: this job would then find no result artifacts, read that as
-    # "the accumulated corpus adds nothing over the committed seeds" and close
-    # the rolling growth issue. NOT keyed on `deep` — a night whose legs crash
-    # is the night the crash issues matter most.
-    if: ${{ !cancelled() && needs.targets.result == 'success' }}
+    # Keyed on `targets` and its skip gate, because a run that skips the legs
+    # (or never reached them) leaves no result artifacts: this job would read
+    # that as "the accumulated corpus adds nothing over the committed seeds"
+    # and close the rolling growth issue. NOT keyed on `deep`'s result — a
+    # night whose legs crash is the night the crash issues matter most.
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.targets.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1242,7 +1295,7 @@ jobs:
       # the run id, because cache entries are immutable), and a superseded entry
       # is never restored again — restore-keys always picks the newest. Left
       # alone they would sit in the repository's 10 GB store for the full 7-day
-      # retention, seven passes deep, evicting caches a pull request needs.
+      # retention, one per pass, evicting caches a pull request needs.
       # Delete every entry but the newest per (target, arch): the run id is the
       # only trailing digit run in the key, so stripping it is what groups them
       # — `fuzz-corpus-m2ts-i686-30865213418` groups as `fuzz-corpus-m2ts-i686`.

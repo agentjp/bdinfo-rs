@@ -37,8 +37,8 @@
     workflow's expensive real-window and packaging legs could change — a
     gui-path or toolchain change — while a bdinfo-rs-core edit reaching gui
     through the path-dependency edge fires gui alone, running only the gui
-    build + test and checks jobs on the pull-request path. The daily sweep
-    fires every area, so the legs gui alone skips still run there daily.
+    build + test and checks jobs on the pull-request path. The sweep fires
+    every area, so the legs gui alone skips still run there every 6 days.
 
     A rule with an empty Areas list is a deliberate declaration that no job on
     the pull-request path reads the file. -SelfTest requires every tracked path
@@ -690,7 +690,7 @@ end {
     # test-os-pr is the pull-request variant of the same matrix: the caller
     # (ci.yml) passes it instead of test-os on pull_request events, dropping
     # the two aarch64 Linux/Windows legs — those run on master pushes and the
-    # daily sweep, while the x64 legs of all three OS families plus
+    # sweep, while the x64 legs of all three OS families plus
     # Apple-silicon macOS hold the pull-request verdict.
     $testOs = '[]'
     $testOsPr = '[]'

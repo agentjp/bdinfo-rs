@@ -88,9 +88,9 @@ on:
   schedule:
     # Sunday 02:23 UTC. Weekly, not daily: 30 legs of full-corpus merges, and
     # the answer moves only when a promotion pull request lands. The slot is
-    # empty — fuzz.yml's eight passes run at :11 past every third hour and the
-    # daily audit/scorecard/link pile sits at 06:00 and 07:00 UTC — so this
-    # workflow's build-cache reads never queue behind theirs.
+    # empty — fuzz.yml's nightly pass is requested for 21:11 and the other
+    # scheduled workflows sit between 05:00 and 07:00 UTC — so this workflow's
+    # build-cache reads never queue behind theirs.
     - cron: "23 2 * * 0"
   workflow_dispatch:
     inputs:

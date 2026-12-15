@@ -1,6 +1,6 @@
 name: sweep-mutants
 
-# The full-crate cargo-mutants leg of the daily sweep, one workflow_call per
+# The full-crate cargo-mutants leg of the sweep, one workflow_call per
 # crate from sweep.yml: a shard-matrix `mutate` job wrapping the mutate-crate
 # composite action, plus a `marker` fan-in that saves the crate's tree-hash
 # marker once every shard ran green. One call per crate keeps the rolling
@@ -108,6 +108,11 @@ jobs:
       key: ${{ steps.mutate.outputs.marker-key }}
     strategy:
       fail-fast: false
+      # Per call, so it binds only the core call's 15 shards: the mutants
+      # fleet then holds at most 16 legs at once (10 core, 5 gui, 1 wasm)
+      # instead of 21, leaving part of the account's 20-job concurrency limit
+      # to pull-request runs.
+      max-parallel: 10
       matrix:
         shard: ${{ fromJSON(inputs.shards) }}
     steps:

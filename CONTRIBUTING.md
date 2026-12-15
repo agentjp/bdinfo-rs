@@ -192,9 +192,10 @@ the affected gate jobs run. The full set:
 - **rustfmt** (pinned nightly) and **clippy** with `-D warnings` — pedantic, nursery, cargo, and a
   selected restriction set.
 - **Coverage** — 100% lines, regions, and functions on the library, plus branch-coverage floors.
-- **Mutation testing** on the diff, and a full sweep daily and on every release tag.
+- **Mutation testing** on the diff, and a full sweep every 6 days and on every release tag.
 - **Fuzzing** — the committed seed corpus is replayed on every pull request; fresh fuzzing runs
-  nightly over a corpus that persists between runs, and again on every release tag. Both run at
+  nightly when the code under test changed (and at least once every 4 days otherwise) over a
+  corpus that persists between runs, and again on every release tag. Both run at
   64- and 32-bit `usize`, the second being the width the browser package ships.
 - **typos**, **machete** and **shear** (unused dependencies), and a **doc** build with warnings as
   errors.

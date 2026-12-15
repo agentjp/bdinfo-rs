@@ -242,11 +242,11 @@ Three legs, two of them adversarial and one of them a gate:
 
 | leg | when | what it does |
 |---|---|---|
-| corpus replay (`core.yml`) | every pull request and push touching the `fuzz` area, and daily through the sweep — one job per pointer width | `-runs=0` over the committed seeds — a deterministic regression check, and a **gating status check** |
-| nightly discovery (`fuzz.yml`) | 21:11 UTC daily, one job per target per width, 300 s each on four concurrent libFuzzer processes | fresh fuzzing that **starts where last night stopped** |
+| corpus replay (`core.yml`) | every pull request and push touching the `fuzz` area, and every 6 days through the sweep — one job per pointer width | `-runs=0` over the committed seeds — a deterministic regression check, and a **gating status check** |
+| nightly discovery (`fuzz.yml`) | 21:11 UTC, skipped when the same code was already fuzzed in the current 4-day window; one job per target per width, at most 10 at a time, 300 s each on four concurrent libFuzzer processes | fresh fuzzing that **starts where the last pass stopped** |
 | release-tag pass (`fuzz.yml`) | every `v*` tag, 600 s per target per width | a release checkpoint; runs alongside the publish workflows and blocks none of them |
 
-**Discovery compounds through a per-target Actions cache.** A nightly leg restores
+**Discovery compounds through a per-target Actions cache.** A discovery leg restores
 everything earlier runs found, fuzzes from the seeds plus that, minimises the union, and
 saves back only the units the committed seeds do not already cover. Before the cache
 existed, every run began from the same seeds and threw away what it learned — measured
@@ -255,12 +255,21 @@ units and discarded every one of them. The tag pass restores the same cache read
 it starts from accumulated knowledge but never writes back, because a release-adjacent
 run must not promote anything into a shared scope.
 
+**The nightly pass runs only when needed.** The pass key folds the git object ids of
+`crates/bdinfo-rs-core`, `fuzz/`, `.github/pins.env` and `rust-toolchain.toml` with a
+4-day window counted from the Unix epoch; a clean scheduled pass saves it, and a scheduled
+run that finds it skips every leg. Changed code is fuzzed the night it lands, unchanged code
+once per window. Four days keeps every corpus cache entry re-saved inside GitHub's 7-day
+eviction limit, and a corpus lost anyway is rebuilt from the newest 90-day artifacts. Of 754
+scheduled passes from 2026-08-16 to 2026-11-18, at eight a day, 715 ran on unchanged code and
+none found a crash.
+
 **Corpus growth is human-gated.** A leg that ends with more units than it restored
 uploads them as the artifact `fuzz-corpus-<target>` and the run refreshes one rolling
 issue (label `fuzz-corpus`) naming the counts. Nothing is committed by CI. To grow the
 regression set, download the artifacts, drop each target's units into
-`corpus/<target>/`, and open a pull request; the issue closes itself the next night,
-when those units stop counting as new.
+`corpus/<target>/`, and open a pull request; the issue closes itself on a later pass,
+once those units stop counting as new.
 
 **A crash files an issue, one per distinct crash signature** (label `fuzz-crash`) — the
 panic's source location and message with digit runs folded, so one out-of-bounds bug does
@@ -310,7 +319,7 @@ Budget throughput from the measured multiplier, never from the core count.
 put them.** The six targets pinned to an identical counter across all four runs are the
 ones measured as finished inside 120 s; the ones that gained are the ones still learning at
 300 s. Parallelism is therefore the same lever as a longer run, bought without lengthening
-the night — which is what the cadence finding above asks for.
+any leg.
 
 **Sample the noisy targets before quoting a per-target figure.** The first pair alone read
 `m2ts` at +17.5%; the second read +6.5%. That is the same tail behaviour the `-max_len`
@@ -320,12 +329,13 @@ table trustworthy on two pairs: where the measurement can move, it does; where t
 is saturated, all four runs agree to the counter.
 
 **Sizing the matrix — for whoever widens it next.** The tier is **15 targets over 2 pointer
-widths**, one leg each, against the GitHub Free plan's **20 concurrent jobs**. So the 30 legs
-do not all start at once: measured 2026-08-04 at 14 targets, 20 ran and 8 queued. That costs wall time, not
-runner minutes — unmetered on a public repository — and the pass fires at 21:11 UTC with
-nothing else scheduled. Throughput per leg is the lever that does not spend the concurrency
-budget, and it is already spent to x2.13. A third dimension would have to buy its legs back
-from somewhere.
+widths**, one leg each, against the GitHub Free plan's **20 concurrent jobs**. The matrix's
+`max-parallel: 10` runs them 10 at a time, because 30 legs starting together held the account
+at its limit and delayed pull-request jobs: over 2026-08-16 to 2026-11-18, PR runs that
+overlapped a pass took a median 11.9 minutes, against 6.7. That costs the pass wall time, not
+runner minutes — unmetered on a public repository. Throughput per leg is the lever that does
+not spend the concurrency budget, and it is already spent to x2.13. A third dimension would
+have to buy its legs back from somewhere.
 
 ### The 32-bit leg — measured 2026-08-04
 

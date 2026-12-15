@@ -14,10 +14,10 @@ name: repo
 # are the caller's — so it can never fire on its own and never needs a paths
 # filter.
 #
-# Two further callers assert ONE area each on a daily schedule, because the two
-# scanners they name have verdicts that change without the repository changing:
-# zizmor.yml (a newly-disclosed vulnerable action) and link-check.yml (an
-# external page that moved). They reach the identical job definitions here.
+# Two scanners here have verdicts that change without the repository changing:
+# zizmor (a newly-disclosed vulnerable action) and links (an external page that
+# moved). sweep.yml re-runs both on its schedule: its ungated call of ci.yml
+# fires every area, this file included.
 #
 # Every job here scans the tree rather than producing an artifact from it, so
 # every verdict is arch-invariant and each job runs on `ubuntu-24.04-arm`
@@ -192,9 +192,9 @@ jobs:
   # finding, like the other quality gates. The only accepted residuals live in
   # .github/zizmor.yml (the cargo-dist-generated v-release.yml, which cannot be
   # hand-edited) and inline (the two architecturally-required workflow_run triggers);
-  # every hand-maintained workflow is fixed in place, not suppressed. zizmor.yml
-  # calls this job daily as well, since a newly-disclosed action vulnerability
-  # surfaces between pushes.
+  # every hand-maintained workflow is fixed in place, not suppressed. The sweep
+  # re-runs this job on its schedule, since a newly-disclosed action
+  # vulnerability surfaces between pushes.
   zizmor:
     name: zizmor (workflow security)
     if: inputs.workflows == 'true'
@@ -221,7 +221,7 @@ jobs:
   # its results and only re-checks day-old links; a residual rate-limit (429) is
   # accepted rather than failed, so an external host can't red-X an unrelated
   # push. The `links` area is any .md or .rs, since doc-comments carry links.
-  # link-check.yml calls this job daily as well, since links rot after merge
+  # The sweep re-runs this job on its schedule, since links rot after merge
   # without touching our code.
   # typos reads the whole working tree (minus files.extend-exclude in
   # typos.toml), so prose changes reach it while changing no Rust source. It is

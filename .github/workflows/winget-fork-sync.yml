@@ -10,14 +10,14 @@ name: winget fork sync
 #
 # The two submit paths (packages.yml's winget job, and
 # .github/scripts/publish-gui-winget.ps1 for gui-publish.yml) run the same
-# `komac sync-fork` right before they submit. This daily run is the early
+# `komac sync-fork` right before they submit. This weekly run is the early
 # warning: it exercises WINGET_TOKEN and the pinned komac between releases, so
 # an expired token or a sync that upstream has broken turns this run red on an
 # ordinary day instead of failing a release.
 
 on:
   schedule:
-    - cron: "23 5 * * *"
+    - cron: "23 5 * * 2"   # weekly, Tuesday 05:23 UTC
   workflow_dispatch:
 
 permissions:
