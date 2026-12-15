@@ -8,7 +8,7 @@ name: install-smoke-test
 #
 # Runs AUTOMATICALLY after every release — cargo-dist publishes the formula
 # during v-release.yml, and gui-publish.yml commits the cask once gui-release
-# completes — PLUS daily to catch Homebrew/macOS ecosystem drift between
+# completes — PLUS weekly to catch Homebrew/macOS ecosystem drift between
 # releases, PLUS on demand. Either release lane re-runs BOTH jobs; that is
 # deliberate — every probe here is read-only, idempotent, and runs on free
 # hosted runners, so per-workflow job routing would buy nothing.
@@ -28,7 +28,7 @@ on:  # zizmor: ignore[dangerous-triggers] only installs the published formula/ca
     workflows: ["Release", "gui-release"]
     types: [completed]
   schedule:
-    - cron: "0 7 * * *" # daily 07:00 UTC
+    - cron: "0 7 * * 3" # weekly, Wednesday 07:00 UTC
   workflow_dispatch:
 
 permissions:

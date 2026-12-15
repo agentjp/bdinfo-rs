@@ -46,13 +46,13 @@ name: version-freshness
 # installed at LATEST every run, so they self-update and have no pin to rot. The
 # Dockerfile is `FROM scratch`, so there is no build-base tag to track either.)
 #
-# This daily ~1-minute job compares each silently-rotting pin to its upstream
+# This weekly ~1-minute job compares each silently-rotting pin to its upstream
 # latest; when anything is stale or inconsistent it opens (or refreshes) one
 # tracking issue. The bump itself stays a deliberate, human-reviewed change.
 
 on:
   schedule:
-    - cron: "0 6 * * *"   # daily 06:00 UTC
+    - cron: "0 6 * * 1"   # weekly, Monday 06:00 UTC
   workflow_dispatch:
 
 permissions:
@@ -396,7 +396,7 @@ jobs:
           $title = if ($tags.Count -eq 1) { "Stale pin: $summaryTags" } else { "Stale pins: $summaryTags" }
 
           $body = @(
-            'The daily version-freshness check found:'
+            'The weekly version-freshness check found:'
             ''
             $bodyLines
             ''

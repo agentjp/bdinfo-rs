@@ -1,9 +1,11 @@
-# Dependabot — grouped + daily: updates arrive as ONE grouped cargo PR and ONE
-# grouped GitHub-Actions PR per day, and only when a member actually has an
-# update (a grouped PR is opened solely when there is something to bump), so a
-# quiet day is silent. Security advisories are NOT throttled by this cadence:
-# Dependabot security updates (enabled repo-side) and the audit.yml workflow
-# react to RustSec / GitHub advisories immediately.
+# Dependabot — version updates are PARKED. Every entry below carries
+# `open-pull-requests-limit: 0`, which GitHub documents as the switch that
+# stops an entry opening version-update PRs while leaving its security updates
+# running, so Dependabot opens no routine bump PR at all. The six entries are
+# to be regrouped into one combined weekly PR; until then the `schedule` and
+# `groups` blocks below are inert. Security advisories are not throttled by
+# this: Dependabot security updates (enabled repo-side) and the audit.yml
+# workflow still react to RustSec / GitHub advisories.
 #
 # There is deliberately no `docker` ecosystem: the Dockerfile is `FROM scratch`
 # (it ships the prebuilt release binary, no base image), so there is no image
@@ -15,6 +17,7 @@ updates:
     directory: "/"
     schedule:
       interval: daily
+    open-pull-requests-limit: 0
     groups:
       cargo-dependencies:
         patterns: ["*"]
@@ -48,6 +51,7 @@ updates:
       - "/.github/actions/*"
     schedule:
       interval: daily
+    open-pull-requests-limit: 0
     groups:
       github-actions:
         patterns: ["*"]
@@ -67,6 +71,7 @@ updates:
     directory: "/crates/bdinfo-rs-wasm"
     schedule:
       interval: daily
+    open-pull-requests-limit: 0
     groups:
       wasm-cargo-dependencies:
         patterns: ["*"]
@@ -88,6 +93,7 @@ updates:
     directory: "/crates/bdinfo-rs-wasm/web"
     schedule:
       interval: daily
+    open-pull-requests-limit: 0
     groups:
       wasm-web-dependencies:
         patterns: ["*"]
@@ -105,6 +111,7 @@ updates:
     directory: "/crates/bdinfo-rs-gui"
     schedule:
       interval: daily
+    open-pull-requests-limit: 0
     groups:
       gui-cargo-dependencies:
         patterns: ["*"]
@@ -127,6 +134,7 @@ updates:
     directory: "/fuzz"
     schedule:
       interval: daily
+    open-pull-requests-limit: 0
     groups:
       fuzz-cargo-dependencies:
         patterns: ["*"]

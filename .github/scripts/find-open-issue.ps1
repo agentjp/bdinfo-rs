@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 # The open-issue lookup every rolling-issue workflow files through: fuzz.yml
-# (growth and crash issues), fuzz-compact.yml, sweep.yml, sweep-watchdog.yml
-# and version-freshness.yml. Dot-source it, then call
+# (growth and crash issues), fuzz-compact.yml, sweep.yml, audit.yml (the sweep
+# watchdog) and version-freshness.yml. Dot-source it, then call
 #
 #   Find-OpenIssue -Label <label> [-Marker <text>]
 #

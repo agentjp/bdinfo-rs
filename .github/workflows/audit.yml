@@ -1,19 +1,24 @@
 name: audit
 
-# The CRON leg of the supply-chain audit — the VOLATILE half of the wgpu-style
-# cargo-deny split: RustSec advisories (vulns / unsound / unmaintained /
-# yanked) float with the advisory database, so a CVE disclosed between pushes
-# must surface on a schedule, not ride an unrelated PR. Daily, for the root
-# workspace AND the GUI crate's independent workspace (its iced/wgpu tree is
-# invisible to the root check; the wasm tree gets the same daily coverage from
-# sweep.yml running wasm.yml's own deny).
+# The repository's one daily workflow, carrying two independent jobs.
+#
+# `advisories` is the CRON leg of the supply-chain audit — the VOLATILE half
+# of the wgpu-style cargo-deny split: RustSec advisories (vulns / unsound /
+# unmaintained / yanked) float with the advisory database, so a CVE disclosed
+# between pushes must surface on a schedule, not ride an unrelated PR. It
+# checks all three independent dependency trees: the root workspace, the GUI
+# crate and the wasm crate (each an `exclude`d workspace with its own
+# Cargo.lock, invisible to the root check).
 #
 # The DETERMINISTIC half (bans — incl. the no-C-dependencies guard behind the
-# static binary — licenses, sources) plus cargo-vet moved to core.yml as
+# static binary — licenses, sources) plus cargo-vet lives in core.yml as
 # plan-gated jobs on the `deps` area: those are pure functions of the
 # committed manifests/lockfile, so a red there is always caused by the change
-# under test; the daily sweep re-verifies them ungated. dependency-review
-# still catches advisories a PR's own dependency changes would introduce.
+# under test; sweep.yml re-verifies them ungated. dependency-review still
+# catches advisories a PR's own dependency changes would introduce.
+#
+# `watchdog` watches sweep.yml from outside it. It lives here, not in a
+# workflow of its own, because a daily check then costs no extra run.
 
 on:
   schedule:
@@ -54,3 +59,122 @@ jobs:
       # advisory published between pushes.
       - name: Audit advisories (GUI crate's dependency tree)
         run: cargo deny --manifest-path crates/bdinfo-rs-gui/Cargo.toml check advisories
+
+      # The wasm crate's OWN dependency tree (wasm-bindgen / js-sys / web-sys,
+      # compiled into the shipped `.wasm`), against the crate-local
+      # crates/bdinfo-rs-wasm/deny.toml.
+      - name: Audit advisories (wasm crate's dependency tree)
+        run: cargo deny --manifest-path crates/bdinfo-rs-wasm/Cargo.toml check advisories
+
+  # The sweep's rolling-issue job lives INSIDE the sweep run, which makes it
+  # blind to the two ways a sweep can fail without producing one:
+  #
+  #   - a rejected run. A workflow-level error — most reachably, a called
+  #     workflow's job requesting a permission its calling job does not hold —
+  #     ends the run with conclusion `startup_failure`, zero jobs and zero
+  #     check runs. No job runs, so nothing files an issue. Observed on
+  #     2026-08-15, unnoticed for a day.
+  #   - a cron that stops firing. A scheduled workflow on a repository with no
+  #     recent activity is disabled by GitHub after 60 days, and the schedule
+  #     is a request rather than a guarantee in any case; "no run at all"
+  #     looks exactly like "nothing to report".
+  #
+  # So this job watches the sweep from outside it and files the SAME rolling
+  # issue the sweep's own report job uses. It only ever opens one: when an
+  # issue with the label is already open, the sweep's report job is doing its
+  # job and this one stays quiet. It never closes — a green sweep does that,
+  # which keeps one closing rule instead of two that can disagree.
+  #
+  # Never move it into a called workflow: a watchdog that a caller can
+  # misconfigure is subject to the failure it is meant to catch.
+  watchdog:
+    name: watch the sweep from outside it
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/find-open-issue.ps1
+          sparse-checkout-cone-mode: false
+
+      - name: File the rolling issue when the sweep failed silently
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # An open issue means the sweep's own report job already filed, so
+          # the sweep ran far enough to report and needs nothing from here.
+          . ./.github/scripts/find-open-issue.ps1
+          $existing = Find-OpenIssue -Label ci-sweep
+          if ($existing) {
+            Write-Host "Issue #$existing is already open; the sweep is reporting for itself."
+            exit 0
+          }
+
+          # Scheduled AND dispatched runs count as a sweep having happened:
+          # a dispatched sweep covers the same legs, and counting it keeps a
+          # freshly dispatched sweep from reading as "stopped firing" before
+          # the first scheduled one exists. Tag runs are excluded: they run
+          # the mutants legs only.
+          $runs = @(gh run list --workflow sweep.yml --limit 20 `
+              --json databaseId,conclusion,status,createdAt,url,event | ConvertFrom-Json |
+            Where-Object { $_.event -in 'schedule', 'workflow_dispatch' })
+          if ($runs.Count -eq 0) {
+            Write-Host 'No scheduled or dispatched sweep runs found at all; nothing to compare against.'
+            exit 0
+          }
+
+          $latest = $runs[0]
+          if ($latest.status -ne 'completed') {
+            Write-Host "The latest sweep ($($latest.databaseId), $($latest.event)) is still $($latest.status)."
+            exit 0
+          }
+
+          # Two failure shapes, one issue. A stale newest run means the cron
+          # stopped firing: sweep.yml's cron leaves at most 6 days between
+          # runs and fires up to ~4 h late, so 8 days (192 h) is not reached
+          # by one late grant alone. `startup_failure` (or any other red
+          # without an issue) on the latest SCHEDULED run is the rejected run;
+          # it is judged only while no dispatched run has superseded it, since
+          # a later green dispatch closes the issue and re-filing for the
+          # older run would be a false alarm. A red dispatched run files
+          # nothing: its operator is reading the log, the same rule the
+          # sweep's own report job holds.
+          $ageHours = ([datetimeoffset]::UtcNow - [datetimeoffset]::Parse($latest.createdAt)).TotalHours
+          $problem = ''
+          if ($ageHours -gt 192) {
+            $problem = "the newest sweep run started $([math]::Round($ageHours)) h ago, so the 6-day schedule has stopped firing"
+          }
+          elseif ($latest.event -eq 'schedule' -and $latest.conclusion -ne 'success') {
+            $problem = "the latest scheduled sweep run concluded ``$($latest.conclusion)`` and filed nothing itself"
+          }
+
+          if (-not $problem) {
+            Write-Host "The latest sweep ($($latest.databaseId), $($latest.event)) concluded $($latest.conclusion) $([math]::Round($ageHours)) h ago."
+            exit 0
+          }
+
+          # The label description is duplicated in sweep.yml's report job;
+          # keep the two equal, since whichever runs last rewrites it.
+          gh label create ci-sweep --color ededed --description 'Full-sweep failures' --force | Out-Null
+          # `automated` is the class marker every workflow-filed issue carries,
+          # so `is:open -label:automated` is the human inbox; fuzz-compact.yml's
+          # report job carries the argument for it.
+          gh label create automated --color ededed --description 'Filed by a workflow, not by a person' --force | Out-Null
+          $body = @(
+            "The sweep did not report on itself: $problem."
+            ''
+            "Latest sweep run: $($latest.url)"
+            "Watchdog run: $env:RUN_URL"
+            ''
+            'A run that GitHub rejects before creating any job has no job to file this, which is why it comes from a job outside the sweep. This is the same rolling issue the sweep files: the next green sweep closes it.'
+          ) -join "`n"
+          gh issue create --title "Sweep did not report: $($latest.conclusion)" --body $body --label ci-sweep --label automated | Out-Null
+          Write-Host "Filed the rolling issue: $problem"

@@ -9,8 +9,9 @@ on:
     branches: [master]
   pull_request:
   schedule:
-    # Daily 06:00 UTC — picks up new queries shipped in CodeQL releases.
-    - cron: "0 6 * * *"
+    # Weekly, Friday 06:00 UTC — picks up new queries shipped in CodeQL
+    # releases.
+    - cron: "0 6 * * 5"
 
 permissions:
   contents: read
