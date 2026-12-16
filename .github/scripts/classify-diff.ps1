@@ -33,6 +33,8 @@
       toml       taplo
       links      lychee
       typos      typos
+      release-tools  the release-tools workflow: komac's winget prepare and the
+                 other release-only tools, run at their pins without secrets
 
     gui-full always rides with gui: it marks the diffs whose verdict the gui
     workflow's drive and packaging jobs could change — a gui-path, toolchain
@@ -126,7 +128,7 @@ begin {
     # so adding one here without adding the matching `if:` gates nothing.
     $script:AllAreas = @(
         'core', 'gui', 'gui-full', 'wasm', 'fuzz', 'deps', 'yaml', 'workflows',
-        'canary', 'dist', 'pkg', 'toml', 'links', 'typos'
+        'canary', 'dist', 'pkg', 'toml', 'links', 'typos', 'release-tools'
     )
 
     # The four crates that link bdinfo-rs-core by path (bdinfo-rs, the two
@@ -141,9 +143,9 @@ begin {
     # reaches deps; the two Linux packagers (CARGO_DEB, CARGO_GENERATE_RPM) reach
     # pkg, and they and APPIMAGETOOL reach the gui packaging smoke that gui-full
     # gates; ryl reaches the YAML lint and taplo the TOML lint. The remaining
-    # pins (npm, wrangler, komac, cloudsmith-cli) are read only by the tag and
-    # dispatch publishing lanes, which no gated job runs.
-    $script:PinConsumers = @('core', 'gui', 'gui-full', 'wasm', 'fuzz', 'deps', 'pkg', 'yaml', 'toml')
+    # pins (npm, wrangler, komac, cloudsmith-cli, and NODE beside wasm) reach
+    # the release-tools rehearsal, which installs each one at its pin.
+    $script:PinConsumers = @('core', 'gui', 'gui-full', 'wasm', 'fuzz', 'deps', 'pkg', 'yaml', 'toml', 'release-tools')
 
     # The build inputs: the files that change what gets compiled on every
     # platform without a line of source changing — dependencies, manifests
@@ -380,6 +382,13 @@ begin {
             Match      = { param($f) $f -eq '.github/build-setup.yml' }
         },
         @{
+            Name       = 'release-tools reusable workflow'
+            Areas      = @('yaml', 'workflows', 'release-tools')
+            Structural = $true
+            Why        = 'The file is the release-tools rehearsal; an edit to it changes what its jobs install and run.'
+            Match      = { param($f) $f -eq '.github/workflows/release-tools.yml' }
+        },
+        @{
             Name       = 'remaining workflows'
             Areas      = @('yaml', 'workflows')
             Structural = $true
@@ -418,7 +427,7 @@ begin {
             Name       = 'shared script helpers'
             Areas      = $script:PinConsumers
             Structural = $true
-            Why        = 'Get-Pins here is the manifest''s only parser, called by the pins action on behalf of every job that installs a pinned tool. Its other functions are shared by the publishing lanes, which no pull-request job runs.'
+            Why        = 'Get-Pins here is the manifest''s only parser, called by the pins action on behalf of every job that installs a pinned tool. Its other functions are shared by the publishing scripts, which the release-tools rehearsal runs (publish-gui-winget.ps1 dot-sources this file).'
             Match      = { param($f) $f -eq '.github/scripts/_common.ps1' }
         },
         @{
@@ -539,9 +548,9 @@ begin {
         },
         @{
             Name       = 'publishing helpers'
-            Areas      = @()
+            Areas      = @('release-tools')
             Structural = $true
-            Why        = 'Run only by the tag and dispatch publishing lanes, which the orchestrator never calls; their dry runs verify them. cloudsmith-push.ps1 is the package push both the CLI and the GUI lane call, so it is named here as well as the publish-* legs.'
+            Why        = 'The tag and dispatch publishing lanes run these; the release-tools rehearsal runs publish-gui-winget.ps1 in its prepare mode and installs the tools the others call at the same pins. cloudsmith-push.ps1 is the package push both the CLI and the GUI lane call, so it is named here as well as the publish-* legs. The lanes'' own dry runs verify the parts the rehearsal does not run.'
             Match      = { param($f) Test-Match $f @('.github/scripts/publish-*.ps1', '.github/scripts/cloudsmith-push.ps1') }
         },
         @{
@@ -773,9 +782,10 @@ end {
             @{ Path = '.github/workflows/gui.yml'; Areas = 'gui gui-full links typos workflows yaml' }
             @{ Path = '.github/workflows/sweep-mutants.yml'; Areas = 'links typos workflows yaml' }
             @{ Path = '.github/workflows/docker.yml'; Areas = 'links typos workflows yaml' }
+            @{ Path = '.github/workflows/release-tools.yml'; Areas = 'links release-tools typos workflows yaml' }
             @{ Path = '.github/actions/mutate-crate/action.yml'; Areas = 'core gui links typos wasm workflows yaml' }
-            @{ Path = '.github/pins.env'; Areas = 'core deps fuzz gui gui-full links pkg toml typos wasm yaml' }
-            @{ Path = '.github/actions/pins/action.yml'; Areas = 'core deps fuzz gui gui-full links pkg toml typos wasm workflows yaml' }
+            @{ Path = '.github/pins.env'; Areas = 'core deps fuzz gui gui-full links pkg release-tools toml typos wasm yaml' }
+            @{ Path = '.github/actions/pins/action.yml'; Areas = 'core deps fuzz gui gui-full links pkg release-tools toml typos wasm workflows yaml' }
             @{ Path = '.github/actions/wasm-build/action.yml'; Areas = 'links typos wasm workflows yaml' }
             @{ Path = '.github/actions/msrv-check/action.yml'; Areas = 'core gui links typos wasm workflows yaml' }
             @{ Path = '.github/actions/fuzz-toolchain/action.yml'; Areas = 'fuzz links typos workflows yaml' }
@@ -785,9 +795,10 @@ end {
             @{ Path = '.github/scripts/_gui-walk.ps1'; Areas = 'gui gui-full links typos' }
             @{ Path = '.github/scripts/wasm-rules.ps1'; Areas = 'links typos wasm' }
             @{ Path = '.github/scripts/cov-floor.ps1'; Areas = 'gui links typos wasm' }
-            @{ Path = '.github/scripts/publish-gui-aur.ps1'; Areas = 'links typos' }
-            @{ Path = '.github/scripts/_common.ps1'; Areas = 'core deps fuzz gui gui-full links pkg toml typos wasm yaml' }
-            @{ Path = '.github/scripts/cloudsmith-push.ps1'; Areas = 'links typos' }
+            @{ Path = '.github/scripts/publish-gui-aur.ps1'; Areas = 'links release-tools typos' }
+            @{ Path = '.github/scripts/publish-gui-winget.ps1'; Areas = 'links release-tools typos' }
+            @{ Path = '.github/scripts/_common.ps1'; Areas = 'core deps fuzz gui gui-full links pkg release-tools toml typos wasm yaml' }
+            @{ Path = '.github/scripts/cloudsmith-push.ps1'; Areas = 'links release-tools typos' }
             @{ Path = '.github/scripts/find-open-issue.ps1'; Areas = 'links typos workflows yaml' }
             @{ Path = '.github/scripts/check-release-green.ps1'; Areas = 'links typos workflows yaml' }
             @{ Path = 'packaging/aur/PKGBUILD.template'; Areas = 'links typos' }
@@ -813,7 +824,7 @@ end {
             'gui-test-os' = $prTwo; 'package-os' = $prTwo; 'drive-os' = $prTwo
         }
         $everything = @{
-            tier = 'all'; should_run = 'true'; core = 'true'; links = 'true'; 'gui-full' = 'true'
+            tier = 'all'; should_run = 'true'; core = 'true'; links = 'true'; 'gui-full' = 'true'; 'release-tools' = 'true'
             'test-os' = $six; 'e2e-os' = $six; 'isolation-targets' = $isolationAll
             'gui-test-os' = $six; 'package-os' = $packageAll; 'drive-os' = $five
         }
@@ -826,6 +837,11 @@ end {
             # the pull request whatever the tier.
             @{ Name = 'pull request of a fuzz target: fuzz fires'; Paths = @('fuzz/fuzz_targets/mpls.rs'); Event = 'pull_request'; Expect = @{ tier = 'pr'; should_run = 'true'; fuzz = 'true' } }
             @{ Name = 'pull request of the package script: pkg fires'; Paths = @('.github/build-linux-packages.sh'); Event = 'pull_request'; Expect = @{ tier = 'pr'; should_run = 'true'; pkg = 'true' } }
+            # The release-tools rehearsal is the only pull-request job that
+            # runs a publishing script.
+            @{ Name = 'pull request of a publishing script: release-tools fires'; Paths = @('.github/scripts/publish-gui-winget.ps1'); Event = 'pull_request'
+                Expect = @{ tier = 'pr'; should_run = 'true'; 'release-tools' = 'true'; core = 'false'; 'gui-full' = 'false' }
+            }
             # A release bumps the workspace version, so its pull request runs
             # every platform before it can merge.
             @{ Name = 'pull request of the workspace manifest (a release): all tier'; Paths = @('Cargo.toml', 'Cargo.lock', 'CHANGELOG.md'); Event = 'pull_request'
@@ -844,7 +860,7 @@ end {
             @{ Name = 'pull request of the root cargo config: all tier'; Paths = @('.cargo/config.toml'); Event = 'pull_request'; Expect = @{ tier = 'all' } }
             @{ Name = 'pull request of a crate cargo config: all tier'; Paths = @('crates/bdinfo-rs-gui/.cargo/config.toml'); Event = 'pull_request'; Expect = @{ tier = 'all' } }
             @{ Name = 'pull request of the pin manifest: all tier'; Paths = @('.github/pins.env'); Event = 'pull_request'
-                Expect = @{ tier = 'all'; 'gui-full' = 'true'; 'package-os' = $packageAll; 'drive-os' = $five }
+                Expect = @{ tier = 'all'; 'gui-full' = 'true'; 'release-tools' = 'true'; 'package-os' = $packageAll; 'drive-os' = $five }
             }
             @{ Name = 'pull request with the ci-full label: every area, all tier'; Paths = @(); All = $true; Event = 'pull_request'; Expect = $everything }
             @{ Name = 'sweep: every area, all tier'; Paths = @(); All = $true; Expect = $everything }
