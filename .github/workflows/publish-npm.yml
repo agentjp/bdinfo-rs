@@ -43,18 +43,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Refuse to publish a tag that is not on master — the same ancestry gate
-  # v-release.yml uses, via the same reusable workflow. A vX.Y.Z tag pushed onto a
-  # side branch (so it never passed the gate) cannot ship to npm: the publish job
-  # `needs:` this one.
+  # Refuse to publish a release commit that is not on master or has not passed
+  # the sweep and fuzzing — the release gate every publishing lane shares (see
+  # guard-ancestor.yml). A vX.Y.Z tag pushed onto a side branch (so it never
+  # passed the gate) cannot ship to npm: the publish job `needs:` this one. A
+  # dispatch passes its `tag` so the gate judges that tag's commit; a dispatch
+  # without one is judged on master's head, so name the tag to re-publish.
   guard-ancestor:
     uses: $/.github/workflows/guard-ancestor.yml
-    # No `secrets: inherit` — guard-ancestor takes no secrets (checkout + a
-    # `git merge-base` ancestry check), so inheriting them is needless privilege
-    # (and zizmor's secrets-inherit audit flags it). v-release.yml's generated copy
-    # carries `secrets: inherit`, but this hand-maintained workflow is hardened in
-    # place rather than suppressed.
+    with:
+      tag: ${{ inputs.tag }}
+    # No `secrets: inherit` — guard-ancestor takes no secrets (checkout, a
+    # `git merge-base` ancestry check and a read of the sweep and fuzz runs),
+    # so inheriting them is needless privilege (and zizmor's secrets-inherit
+    # audit flags it). v-release.yml's generated copy carries `secrets: inherit`,
+    # but this hand-maintained workflow is hardened in place rather than
+    # suppressed.
     permissions:
+      actions: read
       contents: read
 
   # Cheap early skip: if this version is already LIVE on npm, skip the whole publish job

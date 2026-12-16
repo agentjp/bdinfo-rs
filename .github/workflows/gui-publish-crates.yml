@@ -57,18 +57,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Refuse to publish a tag that is not on master — the ancestry gate
-  # publish-crates.yml, publish-npm.yml and gui-release.yml share. It checks the
-  # commit the run was triggered on, so on the tag-push path it checks the
-  # tagged commit; a workflow_dispatch runs on the default branch and the check
-  # is trivially satisfied there, exactly as it is for publish-npm.yml's
-  # dispatch. crates.io publishing is live and irreversible (a version can be
-  # yanked but never re-uploaded), so the off-master guard matters here.
+  # Refuse to publish a release commit that is not on master or has not passed
+  # the sweep and fuzzing — the release gate every publishing lane shares (see
+  # guard-ancestor.yml). On the tag-push path it judges the tagged commit; a
+  # dispatch passes its `tag`, so it judges that tag's commit. crates.io
+  # publishing is live and irreversible (a version can be yanked but never
+  # re-uploaded), so the gate matters here.
   guard-ancestor:
     uses: $/.github/workflows/guard-ancestor.yml
+    with:
+      tag: ${{ inputs.tag }}
     # No `secrets: inherit` — guard-ancestor takes no secrets, so inheriting
     # them is needless privilege (and zizmor's secrets-inherit audit flags it).
     permissions:
+      actions: read
       contents: read
 
   publish:

@@ -124,11 +124,17 @@ hosting = ["github"]
 tap = "agentjp/homebrew-tap"
 publish-jobs = ["./homebrew"]
 
-# A reusable workflow wired in at the start of CI (before any build): it fails the
-# whole release unless the tagged commit is an ancestor of origin/master. dist
-# only generates the WIRING in v-release.yml, not the referenced file, so the guard
-# survives `dist generate --check`.
-plan-jobs = ["./guard-ancestor"]
+# The release gate (see .github/workflows/guard-ancestor.yml): it fails unless the
+# tagged commit is an ancestor of origin/master and the full sweep and a
+# fresh-fuzzing run both passed on it. Wired as a BUILD-phase job, not a plan job,
+# on purpose: dist's `host` job — the one that creates the GitHub Release — runs
+# under `always()` and accepts SKIPPED build jobs, so a failed plan job, which only
+# skips the builds, would still let `host` publish. A failed build-phase job is
+# one of host's own needs, and host requires it to succeed. The builds run beside
+# the gate, so a refused release still spends their runner time, but nothing is
+# hosted, announced or published. dist only generates the WIRING in v-release.yml,
+# not the referenced file, so the gate survives `dist generate --check`.
+local-artifacts-jobs = ["./guard-ancestor"]
 
 # Build the Linux distro packages (.deb + .rpm, x86_64 + aarch64) as PART of the
 # release so they are attached to the GitHub Release AT CREATION — before it is
@@ -150,7 +156,10 @@ artifacts = [
     "dist-extra/bdinfo-rs-aarch64-unknown-linux-musl.rpm",
 ]
 
+# `actions = "read"` lets the guard list the sweep and fuzz runs of the release
+# commit; a called workflow may request only what its caller grants.
 [dist.github-custom-job-permissions.guard-ancestor]
+actions = "read"
 contents = "read"
 
 # The custom ./homebrew publish job only needs to read THIS repo's release (to
