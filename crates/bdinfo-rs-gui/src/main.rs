@@ -330,6 +330,7 @@ fn boot_with(mut app: App, base: Task<Message>) -> (App, Task<Message>) {
             "BDINFO_GUI_SCAN_DELAY",
             "BDINFO_GUI_SETTINGS",
             "BDINFO_GUI_SMOKE_MS",
+            "BDINFO_GUI_EXIT_AFTER_SAVE",
             "BDINFO_GUI_DRIVE",
             "BDINFO_GUI_DRIVE_MS",
             "BDINFO_GUI_WIN"
@@ -446,6 +447,16 @@ fn drive_dir() -> Option<PathBuf> {
 #[cfg(debug_assertions)]
 fn smoke_ms() -> Option<u64> {
     std::env::var("BDINFO_GUI_SMOKE_MS").ok().and_then(|v| v.parse().ok())
+}
+
+/// Debug only: whether the app ends itself, exit code 0, right after a
+/// successful listing has saved the config (`BDINFO_GUI_EXIT_AFTER_SAVE`, any
+/// value). gui.yml's portable-marker smoke checks where that save lands; an
+/// exit on the `BDINFO_GUI_SMOKE_MS` timer does not save, so it leaves a
+/// config only when the listing finished first.
+#[cfg(debug_assertions)]
+fn exit_after_save() -> bool {
+    std::env::var_os("BDINFO_GUI_EXIT_AFTER_SAVE").is_some()
 }
 
 /// Debug only: the per-step capture window of the scripted walk, milliseconds
@@ -1708,7 +1719,8 @@ impl App {
     /// remembered last path (saved now — `BDInfo` keeps `LastPath` the same
     /// way). In a debug build it also honours the capture harness's auto-scan
     /// hook (`BDINFO_GUI_SCAN=all`), selecting and scanning every playlist so
-    /// a screenshot can show measured data.
+    /// a screenshot can show measured data, and ends the app after that save
+    /// under [`exit_after_save`].
     fn on_listed(
         &mut self,
         generation: u64,
@@ -1750,6 +1762,10 @@ impl App {
         if self.flow.stage() == Stage::Listed && self.flow.current_input() == Some(input) {
             self.persisted.last_path = Some(input.path().to_path_buf());
             self.persist();
+            #[cfg(debug_assertions)]
+            if exit_after_save() {
+                return iced::exit();
+            }
         }
         #[cfg(debug_assertions)]
         if self.flow.stage() == Stage::Listed && debug_scan_all() {
