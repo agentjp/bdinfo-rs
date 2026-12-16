@@ -163,6 +163,12 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/find-open-issue.ps1 -SelfTest
 
+      # The release gate runs this check only on tags and publish dispatches,
+      # so its rule is proven here, on the pull request that changes it.
+      - name: Self-test the release green check
+        shell: pwsh
+        run: ./.github/scripts/check-release-green.ps1 -SelfTest
+
   # TOML formatting + lint gate (taplo): every tracked TOML — the Cargo manifests,
   # the gate configs (clippy/deny/nextest/mutants/typos), dist-workspace.toml — must
   # match `taplo fmt` and pass `taplo lint`, against the committed taplo.toml. Mirrors

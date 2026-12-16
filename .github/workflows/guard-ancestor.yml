@@ -1,15 +1,55 @@
 name: guard-ancestor
 
-# Reusable workflow wired into v-release.yml by dist (plan-jobs = ["./guard-ancestor"]
-# in dist-workspace.toml). It runs at the very start of a release — in parallel
-# with dist's `plan` job and BEFORE any build job, which `needs:` it — and fails
-# the whole release unless the tagged commit is an ancestor of origin/master
-# (i.e. it is on master and already passed CI; v-release.yml does not re-run the
-# gate). dist regenerates only the *call* to this workflow inside v-release.yml,
-# never this file, so the guard survives `dist generate --check`.
+# The release gate. Every tag-triggered lane that publishes `needs:` this
+# reusable: publish-crates.yml, publish-npm.yml, gui-release.yml and
+# gui-publish-crates.yml before their first build or publish job, and
+# v-release.yml before its `host` job, which creates the GitHub Release (dist
+# wires it in as a build-phase job, local-artifacts-jobs = ["./guard-ancestor"]
+# in dist-workspace.toml, which records why not a plan job). The lanes that
+# chain off a release's completion (docker.yml, packages.yml, gui-publish.yml,
+# gui-update-info.yml, and the homebrew publish job inside v-release.yml) start
+# only after an upstream lane succeeded, so a refusal here stops every channel
+# before anything is published. dist regenerates only the *call* to this
+# workflow inside v-release.yml, never this file, so the gate survives
+# `dist generate --check`.
+#
+# Two checks, on the release commit — the tagged commit on a tag push, or the
+# commit of the `tag` input on a dispatch that re-publishes an existing tag:
+#   - it is an ancestor of origin/master (it went through a pull request);
+#   - the full sweep and a fresh-fuzzing run both passed on it (the release
+#     lanes do not re-run CI, and a pull request runs neither the full
+#     mutation pass nor the fuzzer). .github/scripts/check-release-green.ps1
+#     holds that rule and its self-test.
+# Release only after everything is green: dispatch sweep.yml and fuzz.yml on
+# master at the release commit, wait for both to pass, then push the tag. A tag
+# pushed earlier stops here; dispatch both with `--ref <tag>`, then re-run the
+# refused lanes' failed jobs.
 
 on:
   workflow_call:
+    inputs:
+      plan:
+        description: >-
+          dist's release plan (JSON). dist passes it to every build-phase
+          custom job; the gate does not read it.
+        required: false
+        type: string
+        default: ''
+      tag:
+        description: >-
+          On a dispatch that re-publishes an existing tag, that tag: both
+          checks then judge its commit instead of the dispatch's master head.
+          Empty on a tag push.
+        required: false
+        type: string
+        default: ''
+      require-green:
+        description: >-
+          Whether to require the green sweep and fuzz runs. Only gui-release's
+          dry-run dispatch, which publishes nothing, passes false.
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -18,20 +58,59 @@ jobs:
   guard-ancestor:
     name: tagged commit must be on master
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.ancestor.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # ancestry check needs full history
           persist-credentials: false
 
-      - name: Verify the tagged commit is an ancestor of origin/master
+      - name: Verify the release commit is an ancestor of origin/master
+        id: ancestor
         shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
-          if git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
-            echo "OK: $GITHUB_SHA is on master."
+          sha="$GITHUB_SHA"
+          if [ -n "$TAG" ]; then
+            if ! [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Tag input '$TAG' is not a tag name; refusing to release."
+              exit 1
+            fi
+            git fetch --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
+            sha="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          fi
+          if git merge-base --is-ancestor "$sha" origin/master; then
+            echo "OK: $sha is on master."
           else
-            echo "::error::Tagged commit $GITHUB_SHA is not on master (not an ancestor of origin/master); refusing to release."
+            echo "::error::Release commit $sha is not on master (not an ancestor of origin/master); refusing to release."
             exit 1
           fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  guard-green:
+    name: release commit passed the sweep and fuzzing
+    needs: guard-ancestor
+    if: inputs.require-green
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read   # list the sweep and fuzz runs of the release commit
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Verify the sweep and fuzzing passed on the release commit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.guard-ancestor.outputs.sha }}
+        run: ./.github/scripts/check-release-green.ps1 -Sha $env:SHA

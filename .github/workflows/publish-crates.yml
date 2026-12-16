@@ -48,19 +48,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Refuse to publish a tag that is not on master — the same ancestry gate
-  # v-release.yml and publish-npm.yml use, via the same reusable workflow. A vX.Y.Z
-  # tag pushed onto a side branch (so it never passed CI on master) cannot ship to
-  # crates.io: the publish job `needs:` this one. crates.io publishing is LIVE and
-  # IRREVERSIBLE (a version can be yanked but never re-uploaded), so the off-master
-  # guard matters most here — the tag==version check alone is satisfiable by any
-  # crafted Cargo.toml on any branch.
+  # Refuse to publish a release commit that is not on master or has not passed
+  # the sweep and fuzzing — the release gate every publishing lane shares (see
+  # guard-ancestor.yml). A vX.Y.Z tag pushed onto a side branch (so it never
+  # passed CI on master) cannot ship to crates.io: the publish job `needs:` this
+  # one. crates.io publishing is LIVE and IRREVERSIBLE (a version can be yanked
+  # but never re-uploaded), so the gate matters most here — the tag==version
+  # check alone is satisfiable by any crafted Cargo.toml on any branch. A
+  # dispatch passes its `tag`, so the gate judges that tag's commit.
   guard-ancestor:
     uses: $/.github/workflows/guard-ancestor.yml
-    # No `secrets: inherit` — guard-ancestor takes no secrets (checkout + a
-    # `git merge-base` ancestry check), so inheriting them is needless privilege
-    # (and zizmor's secrets-inherit audit flags it).
+    with:
+      tag: ${{ inputs.tag }}
+    # No `secrets: inherit` — guard-ancestor takes no secrets (checkout, a
+    # `git merge-base` ancestry check and a read of the sweep and fuzz runs),
+    # so inheriting them is needless privilege (and zizmor's secrets-inherit
+    # audit flags it).
     permissions:
+      actions: read
       contents: read
 
   publish:

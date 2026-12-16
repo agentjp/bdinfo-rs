@@ -64,10 +64,12 @@ name: fuzz
 # signed-commit branch protection and a 735 MB .git are both reasons the
 # regression set grows only through a reviewed pull request.
 #
-# The tag pass runs ALONGSIDE the publish workflows the same tag triggers
-# (v-release/publish-crates/publish-npm) and does NOT block them — a crash
-# surfaces a regression to fix in a follow-up patch; it is a post-tag
-# adversarial sweep, not a gate.
+# The release GATE is a scheduled or dispatched run of this workflow that
+# passed on the release commit: guard-ancestor.yml refuses every publishing
+# lane without one. The tag pass is an extra fuzzing pass on top: it runs
+# ALONGSIDE the publish workflows the same tag triggers
+# (v-release/publish-crates/publish-npm) and does not block them — a crash
+# there surfaces a regression to fix in a follow-up patch.
 
 on:
   push:

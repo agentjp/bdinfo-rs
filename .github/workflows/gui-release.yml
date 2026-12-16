@@ -75,12 +75,18 @@ jobs:
           fi
           echo "version=$crate" >> "$GITHUB_OUTPUT"
 
-  # The tagged commit must sit on master (already CI-green there) — the same
-  # reusable v-release.yml wires in. Runs in dispatch mode too: the dry run
-  # models the tag path, and a dispatch from master passes trivially.
+  # The tagged commit must sit on master and have passed the sweep and
+  # fuzzing — the release gate every publishing lane shares (see
+  # guard-ancestor.yml). The ancestry check runs in dispatch mode too: the dry
+  # run models the tag path, and a dispatch from master passes it trivially.
+  # The green check runs on the tag push only, since a dry run publishes
+  # nothing.
   guard-ancestor:
     uses: $/.github/workflows/guard-ancestor.yml
+    with:
+      require-green: ${{ github.event_name == 'push' }}
     permissions:
+      actions: read
       contents: read
 
   build:
