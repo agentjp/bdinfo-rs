@@ -4,7 +4,7 @@
 <#
 .SYNOPSIS
     Plan a CI run: map changed paths to the areas that gate the workflow's
-    jobs, and decide which tier of those jobs the run executes.
+    jobs, and decide on how many platforms those jobs run.
 
 .DESCRIPTION
     One rule governs every entry in $Rules below: a job runs if and only if the
@@ -45,37 +45,34 @@
     to match at least one Structural rule, so a file added without a rule fails
     the gate rather than silently gating nothing.
 
-    TIERS. The area decides which jobs could change verdict; the tier decides
-    which of those jobs this run executes. Each run gets one tier, emitted as
-    `tier=`:
+    TIERS. The area decides which jobs run; the tier decides on how many
+    platforms the multi-platform ones run. Every job whose area fired runs in
+    both tiers. Each run gets one tier, emitted as `tier=`:
 
-      pr    every job whose area fired, on its x64 legs: build + test,
-            install + scan and the gui drive on ubuntu-latest and
-            windows-2025, the FROM-scratch scan of the x86_64 binary, the gui
-            packaging smoke on Linux and Windows, and every single-leg job —
-            lint, coverage, the audits, the msrv jobs, the release-workflow
-            drift guard, the corpus replay, the .deb/.rpm smoke, the gui
-            checks, the wasm gate and the whole-tree lints. ci-ok reports on
-            these.
-      post  the remaining legs of those matrices, which repeat on other
-            platforms a check the pr tier already ran: the aarch64 and macOS
-            legs of build + test, install + scan and the gui drive, the
-            FROM-scratch scan of the aarch64 binary, and the gui packaging
-            smoke on macOS. They run on master after the merge.
-      all   both tiers, plus the link check, which runs only here.
+      pr    the x64 legs: build + test, install + scan and the gui drive on
+            ubuntu-latest and windows-2025, the FROM-scratch scan of the
+            x86_64 binary, and the gui packaging smoke on Linux and Windows.
+      all   every leg on every platform, plus the link check, which runs
+            only in this tier.
 
-    A pull request gets pr. A push to master gets post when -TreeVerified says
-    a green pull_request run already passed the pr tier on this exact tree,
-    and all when it did not, or when the push changes a cache input
-    ($CacheInputs). -All — the sweep, the ci-full label and the caller's
+    A pull request gets all when it changes a build input ($BuildInputs: a
+    lockfile, a manifest, the toolchain, a cargo config or a pin), and pr
+    otherwise. A build input is what can break one platform without touching
+    a line of source, and every release changes one, since its version bump
+    edits a Cargo.toml: so every release commit has passed on every platform
+    before it merges. -All — the sweep, the ci-full label and the caller's
     fail-safes — and a call without -Event (the local gate) get all.
 
-    A job that runs in one tier tests the tier itself. The six matrices whose
-    legs split across the tiers take their legs from the `*-os=` and
-    `isolation-targets=` lines instead, which already apply the area and the
-    tier, so an empty list is the one test the job needs. A post run whose
-    areas own no post leg ($AfterMergeAreas) emits should_run=false, and the
-    workflow ends after its plan.
+    A push to master whose tree -TreeVerified matches a green pull_request
+    run has already passed that run, so it emits should_run=false and the
+    workflow ends after its plan — unless it changes a build input. Those
+    files are also the build-cache keys, and caches save on master only, so
+    such a push runs tier pr once to save the keys pull requests restore. A
+    push with no verified tree runs tier all.
+
+    The multi-platform matrices take their legs from the `*-os=` and
+    `isolation-targets=` lines, which already apply the area and the tier, so
+    an empty list is the one test those jobs need.
 
 .PARAMETER Path
     Paths to classify, relative to the repository root, forward-slash
@@ -148,31 +145,28 @@ begin {
     # dispatch publishing lanes, which no gated job runs.
     $script:PinConsumers = @('core', 'gui', 'gui-full', 'wasm', 'fuzz', 'deps', 'pkg', 'yaml', 'toml')
 
-    # The files a build or tool cache key is computed from. Swatinem/rust-cache
+    # The build inputs: the files that change what gets compiled on every
+    # platform without a line of source changing — dependencies, manifests
+    # (every version bump, so every release), the toolchain, the cargo
+    # configs and the tool pins. A pull request touching one runs tier all.
+    # They are also exactly the build and tool cache keys: Swatinem/rust-cache
     # folds every Cargo.lock and Cargo.toml, the rust-toolchain files and every
     # .cargo/config.toml into its key, and the compiled-tool caches key on
     # their pin in .github/pins.env. Every cache step saves on master only, so
-    # a push that changes one of these runs tier all: a post run would leave
-    # the pr-tier jobs' new keys unsaved, and every pull request would build
-    # those jobs cold until the next sweep.
-    $script:CacheInputs = @(
+    # a verified push that changes one runs tier pr: skipping it would leave
+    # the new keys unsaved, and every pull request would build cold until the
+    # next sweep.
+    $script:BuildInputs = @(
         'Cargo.lock', '*/Cargo.lock', 'Cargo.toml', '*/Cargo.toml',
         'rust-toolchain.toml', '.cargo/config.toml', '*/.cargo/config.toml',
         '.github/pins.env'
     )
 
-    # The areas that own a post-tier leg: core (build + test, install + scan
-    # and the FROM-scratch scan), gui (build + test) and gui-full (the
-    # packaging smoke and the drive, with its mosaic). Coupled to Get-Plan's
-    # leg lists: a split matrix gated on another area must add that area here,
-    # or a post run that fires only that area ends after its plan.
-    $script:AfterMergeAreas = @('core', 'gui', 'gui-full')
-
-    # Leg lists for the matrices split across the tiers. A pull request keeps
-    # the x64 legs (PrRunners, one per shell family, and the x86_64 binary);
-    # master runs the rest after the merge. Of the defects CI caught between
-    # 2026-08-16 and 2026-11-18, none was specific to one platform, so the
-    # other legs repeat a check the pull request already ran.
+    # Leg lists for the multi-platform matrices. Tier pr keeps the x64 legs
+    # (PrRunners, one per shell family, and the x86_64 binary); tier all runs
+    # every leg. Of the defects CI caught between 2026-08-16 and 2026-11-18,
+    # none was specific to one platform; the other legs run for build-input
+    # changes, the sweep and the ci-full label.
     # ShippedRunners is one native runner per target dist-workspace.toml
     # releases; keep the two in step. DriveRunners are the five runners with a
     # real window stack — macos-15-intel's hosted VMs expose no Metal — in the
@@ -639,16 +633,12 @@ begin {
     )
 
     # One matrix's legs for a tier, as the JSON array the workflow hands to
-    # fromJson: the pr tier keeps the runners in -PrLegs, the post tier the
-    # rest, and every other tier all of them, in -Runners order.
+    # fromJson: the pr tier keeps the runners in -PrLegs, every other tier all
+    # of them, in -Runners order.
     function Get-Legs {
         param([string[]] $Runners, [string] $Tier, [string[]] $PrLegs = @())
 
-        $legs = switch ($Tier) {
-            'pr' { @($Runners | Where-Object { $_ -in $PrLegs }) }
-            'post' { @($Runners | Where-Object { $_ -notin $PrLegs }) }
-            default { @($Runners) }
-        }
+        $legs = if ($Tier -eq 'pr') { @($Runners | Where-Object { $_ -in $PrLegs }) } else { @($Runners) }
         return ConvertTo-Json -InputObject @($legs) -Compress
     }
 
@@ -670,17 +660,20 @@ begin {
             }
         }
 
+        $buildInput = [bool] @($Paths | Where-Object { $_ -and (Test-Match $_.Trim() $script:BuildInputs) }).Count
         $tier = 'all'
-        if (-not $All -and $Event -eq 'pull_request') { $tier = 'pr' }
+        $shouldRun = $true
+        if (-not $All -and $Event -eq 'pull_request' -and -not $buildInput) { $tier = 'pr' }
         elseif (-not $All -and $Event -eq 'push' -and $TreeVerified) {
-            $cacheInput = @($Paths | Where-Object { $_ -and (Test-Match $_.Trim() $script:CacheInputs) })
-            if (-not $cacheInput) { $tier = 'post' }
+            # The pull_request run already passed this tree; only a cache
+            # key worth saving is left to run for.
+            $tier = 'pr'
+            $shouldRun = $buildInput
         }
 
         # build + test: one leg per released target when the root workspace
         # is in play, one leg per shell family when only the orchestrator
-        # changed — both canary legs are pr-tier runners, so a post run has
-        # none.
+        # changed.
         $testOs = '[]'
         if ($fired.Contains('core')) { $testOs = Get-Legs $script:ShippedRunners $tier $script:PrRunners }
         elseif ($fired.Contains('canary')) { $testOs = Get-Legs $script:PrRunners $tier $script:PrRunners }
@@ -689,8 +682,6 @@ begin {
         $guiTestOs = if ($fired.Contains('gui')) { Get-Legs $script:ShippedRunners $tier $script:PrRunners } else { '[]' }
         $packageOs = if ($fired.Contains('gui-full')) { Get-Legs $script:PackageRunners $tier $script:PrRunners } else { '[]' }
         $driveOs = if ($fired.Contains('gui-full')) { Get-Legs $script:DriveRunners $tier $script:PrRunners } else { '[]' }
-
-        $shouldRun = $tier -ne 'post' -or [bool] @($script:AfterMergeAreas | Where-Object { $fired.Contains($_) }).Count
 
         $lines = [System.Collections.Generic.List[string]]::new()
         foreach ($a in $script:AllAreas) {
@@ -804,35 +795,62 @@ end {
         # is about. Paths reuse the files the cases above pin.
         $six = '["ubuntu-latest","ubuntu-24.04-arm","windows-2025","windows-11-arm","macos-15-intel","macos-15"]'
         $prTwo = '["ubuntu-latest","windows-2025"]'
-        $postFour = '["ubuntu-24.04-arm","windows-11-arm","macos-15-intel","macos-15"]'
         $five = '["ubuntu-latest","ubuntu-24.04-arm","windows-2025","windows-11-arm","macos-15"]'
-        $drivePost = '["ubuntu-24.04-arm","windows-11-arm","macos-15"]'
         $packageAll = '["ubuntu-latest","windows-2025","macos-15"]'
-        $packagePost = '["macos-15"]'
         $isolationAll = '["x86_64-unknown-linux-musl","aarch64-unknown-linux-musl"]'
         $isolationPr = '["x86_64-unknown-linux-musl"]'
-        $isolationPost = '["aarch64-unknown-linux-musl"]'
         $coreAndGui = @('crates/bdinfo-rs-core/src/bdrom/m2ts.rs', 'crates/bdinfo-rs-gui/src/main.rs')
+        $prLegs = @{
+            tier = 'pr'; should_run = 'true'; 'test-os' = $prTwo; 'e2e-os' = $prTwo; 'isolation-targets' = $isolationPr
+            'gui-test-os' = $prTwo; 'package-os' = $prTwo; 'drive-os' = $prTwo
+        }
         $everything = @{
             tier = 'all'; should_run = 'true'; core = 'true'; links = 'true'; 'gui-full' = 'true'
             'test-os' = $six; 'e2e-os' = $six; 'isolation-targets' = $isolationAll
             'gui-test-os' = $six; 'package-os' = $packageAll; 'drive-os' = $five
         }
         $PlanCases = @(
-            @{ Name = 'pull request: pr tier, the x64 leg of every split matrix'; Paths = $coreAndGui; Event = 'pull_request'
-                Expect = @{
-                    tier = 'pr'; should_run = 'true'; 'test-os' = $prTwo; 'e2e-os' = $prTwo; 'isolation-targets' = $isolationPr
-                    'gui-test-os' = $prTwo; 'package-os' = $prTwo; 'drive-os' = $prTwo
-                }
+            # Pull requests: the x64 legs, unless a build input changed.
+            @{ Name = 'pull request of source: pr tier, the x64 leg of every matrix'; Paths = $coreAndGui; Event = 'pull_request'; Expect = $prLegs }
+            @{ Name = 'pull request of the orchestrator: the canary legs'; Paths = @('.github/workflows/ci.yml'); Event = 'pull_request'; Expect = @{ tier = 'pr'; 'test-os' = $prTwo } }
+            # The corpus replay and the .deb/.rpm smoke are the only jobs that
+            # exercise a fuzz target or the package script: the area fires on
+            # the pull request whatever the tier.
+            @{ Name = 'pull request of a fuzz target: fuzz fires'; Paths = @('fuzz/fuzz_targets/mpls.rs'); Event = 'pull_request'; Expect = @{ tier = 'pr'; should_run = 'true'; fuzz = 'true' } }
+            @{ Name = 'pull request of the package script: pkg fires'; Paths = @('.github/build-linux-packages.sh'); Event = 'pull_request'; Expect = @{ tier = 'pr'; should_run = 'true'; pkg = 'true' } }
+            # A release bumps the workspace version, so its pull request runs
+            # every platform before it can merge.
+            @{ Name = 'pull request of the workspace manifest (a release): all tier'; Paths = @('Cargo.toml', 'Cargo.lock', 'CHANGELOG.md'); Event = 'pull_request'
+                Expect = @{ tier = 'all'; should_run = 'true'; core = 'true'; 'test-os' = $six; 'e2e-os' = $six; 'isolation-targets' = $isolationAll }
+            }
+            @{ Name = 'pull request of the gui manifest (a gui release): all tier'; Paths = @('crates/bdinfo-rs-gui/Cargo.toml'); Event = 'pull_request'
+                Expect = @{ tier = 'all'; 'gui-test-os' = $six; 'package-os' = $packageAll; 'drive-os' = $five }
+            }
+            @{ Name = 'pull request of the root lockfile: all tier'; Paths = @('Cargo.lock'); Event = 'pull_request'
+                Expect = @{ tier = 'all'; should_run = 'true'; gui = 'false'; 'test-os' = $six; 'e2e-os' = $six; 'gui-test-os' = '[]' }
+            }
+            @{ Name = 'pull request of a sibling lockfile: all tier'; Paths = @('crates/bdinfo-rs-gui/Cargo.lock'); Event = 'pull_request'; Expect = @{ tier = 'all' } }
+            @{ Name = 'pull request of the fuzz lockfile: all tier'; Paths = @('fuzz/Cargo.lock'); Event = 'pull_request'; Expect = @{ tier = 'all' } }
+            @{ Name = 'pull request of a crate manifest: all tier'; Paths = @('crates/bdinfo-rs-wasm/Cargo.toml'); Event = 'pull_request'; Expect = @{ tier = 'all' } }
+            @{ Name = 'pull request of the toolchain: all tier'; Paths = @('rust-toolchain.toml'); Event = 'pull_request'; Expect = @{ tier = 'all' } }
+            @{ Name = 'pull request of the root cargo config: all tier'; Paths = @('.cargo/config.toml'); Event = 'pull_request'; Expect = @{ tier = 'all' } }
+            @{ Name = 'pull request of a crate cargo config: all tier'; Paths = @('crates/bdinfo-rs-gui/.cargo/config.toml'); Event = 'pull_request'; Expect = @{ tier = 'all' } }
+            @{ Name = 'pull request of the pin manifest: all tier'; Paths = @('.github/pins.env'); Event = 'pull_request'
+                Expect = @{ tier = 'all'; 'gui-full' = 'true'; 'package-os' = $packageAll; 'drive-os' = $five }
             }
             @{ Name = 'pull request with the ci-full label: every area, all tier'; Paths = @(); All = $true; Event = 'pull_request'; Expect = $everything }
             @{ Name = 'sweep: every area, all tier'; Paths = @(); All = $true; Expect = $everything }
-            @{ Name = 'push fail-safe: every area, all tier'; Paths = @(); All = $true; Event = 'push'; Expect = $everything }
-            @{ Name = 'verified push: post tier, the remaining legs only'; Paths = $coreAndGui; Event = 'push'; Verified = $true
-                Expect = @{
-                    tier = 'post'; should_run = 'true'; 'test-os' = $postFour; 'e2e-os' = $postFour; 'isolation-targets' = $isolationPost
-                    'gui-test-os' = $postFour; 'package-os' = $packagePost; 'drive-os' = $drivePost
-                }
+            # Pushes to master: a verified tree reruns nothing but a cache
+            # key, on the x64 legs.
+            @{ Name = 'verified push of source: ends after plan'; Paths = $coreAndGui; Event = 'push'; Verified = $true; Expect = @{ should_run = 'false' } }
+            @{ Name = 'verified push of prose: ends after plan'; Paths = @('README.md'); Event = 'push'; Verified = $true; Expect = @{ should_run = 'false' } }
+            @{ Name = 'verified push of no file: ends after plan'; Paths = @(); Event = 'push'; Verified = $true; Expect = @{ should_run = 'false' } }
+            @{ Name = 'verified push of a fuzz target: ends after plan'; Paths = @('fuzz/fuzz_targets/mpls.rs'); Event = 'push'; Verified = $true; Expect = @{ should_run = 'false' } }
+            @{ Name = 'verified push of the root lockfile: pr tier, to save the caches'; Paths = @('Cargo.lock'); Event = 'push'; Verified = $true
+                Expect = @{ tier = 'pr'; should_run = 'true'; 'test-os' = $prTwo; 'e2e-os' = $prTwo; 'isolation-targets' = $isolationPr }
+            }
+            @{ Name = 'verified push of the pin manifest: pr tier, to save the caches'; Paths = @('.github/pins.env'); Event = 'push'; Verified = $true
+                Expect = @{ tier = 'pr'; should_run = 'true'; 'package-os' = $prTwo; 'drive-os' = $prTwo }
             }
             @{ Name = 'unverified push: all tier, touched areas only'; Paths = @('crates/bdinfo-rs-core/src/bdrom/m2ts.rs'); Event = 'push'
                 Expect = @{
@@ -840,40 +858,7 @@ end {
                     'isolation-targets' = $isolationAll; 'gui-test-os' = $six; 'package-os' = '[]'; 'drive-os' = '[]'
                 }
             }
-            @{ Name = 'verified push of the root lockfile: all tier'; Paths = @('Cargo.lock'); Event = 'push'; Verified = $true
-                Expect = @{ tier = 'all'; should_run = 'true'; gui = 'false'; 'test-os' = $six; 'e2e-os' = $six; 'gui-test-os' = '[]' }
-            }
-            @{ Name = 'verified push of a sibling lockfile: all tier'; Paths = @('crates/bdinfo-rs-gui/Cargo.lock'); Event = 'push'; Verified = $true; Expect = @{ tier = 'all' } }
-            @{ Name = 'verified push of the fuzz lockfile: all tier'; Paths = @('fuzz/Cargo.lock'); Event = 'push'; Verified = $true; Expect = @{ tier = 'all' } }
-            @{ Name = 'verified push of a crate manifest: all tier'; Paths = @('crates/bdinfo-rs-wasm/Cargo.toml'); Event = 'push'; Verified = $true; Expect = @{ tier = 'all' } }
-            @{ Name = 'verified push of the toolchain: all tier'; Paths = @('rust-toolchain.toml'); Event = 'push'; Verified = $true; Expect = @{ tier = 'all' } }
-            @{ Name = 'verified push of the root cargo config: all tier'; Paths = @('.cargo/config.toml'); Event = 'push'; Verified = $true; Expect = @{ tier = 'all' } }
-            @{ Name = 'verified push of a crate cargo config: all tier'; Paths = @('crates/bdinfo-rs-gui/.cargo/config.toml'); Event = 'push'; Verified = $true; Expect = @{ tier = 'all' } }
-            @{ Name = 'verified push of the pin manifest: all tier'; Paths = @('.github/pins.env'); Event = 'push'; Verified = $true
-                Expect = @{ tier = 'all'; 'gui-full' = 'true'; 'package-os' = $packageAll; 'drive-os' = $five }
-            }
-            @{ Name = 'verified push of prose: ends after plan'; Paths = @('README.md'); Event = 'push'; Verified = $true; Expect = @{ tier = 'post'; should_run = 'false' } }
-            @{ Name = 'verified push of no file: ends after plan'; Paths = @(); Event = 'push'; Verified = $true; Expect = @{ tier = 'post'; should_run = 'false' } }
-            @{ Name = 'verified push of the orchestrator: canary owns no post leg'; Paths = @('.github/workflows/ci.yml'); Event = 'push'; Verified = $true
-                Expect = @{ tier = 'post'; should_run = 'false'; test = 'true'; 'test-os' = '[]' }
-            }
-            @{ Name = 'pull request of the orchestrator: canary legs'; Paths = @('.github/workflows/ci.yml'); Event = 'pull_request'; Expect = @{ tier = 'pr'; 'test-os' = $prTwo } }
-            # The corpus replay and the .deb/.rpm smoke are the only jobs that
-            # exercise a fuzz target or the package script, so they stay in the
-            # pr tier whole: the pull request runs them, and the verified push
-            # that follows has nothing left to run.
-            @{ Name = 'pull request of a fuzz target: fuzz fires in the pr tier'; Paths = @('fuzz/fuzz_targets/mpls.rs'); Event = 'pull_request'
-                Expect = @{ tier = 'pr'; should_run = 'true'; fuzz = 'true' }
-            }
-            @{ Name = 'verified push of a fuzz target: ends after plan'; Paths = @('fuzz/fuzz_targets/mpls.rs'); Event = 'push'; Verified = $true
-                Expect = @{ tier = 'post'; should_run = 'false'; fuzz = 'true' }
-            }
-            @{ Name = 'pull request of the package script: pkg fires in the pr tier'; Paths = @('.github/build-linux-packages.sh'); Event = 'pull_request'
-                Expect = @{ tier = 'pr'; should_run = 'true'; pkg = 'true' }
-            }
-            @{ Name = 'verified push of the package script: ends after plan'; Paths = @('.github/build-linux-packages.sh'); Event = 'push'; Verified = $true
-                Expect = @{ tier = 'post'; should_run = 'false'; pkg = 'true' }
-            }
+            @{ Name = 'push fail-safe: every area, all tier'; Paths = @(); All = $true; Event = 'push'; Expect = $everything }
             @{ Name = 'local gate: all tier, the full matrix'; Paths = @('crates/bdinfo-rs-core/src/bdrom/m2ts.rs')
                 Expect = @{ tier = 'all'; should_run = 'true'; test = 'true'; 'test-os' = $six; 'gui-full' = 'false' }
             }

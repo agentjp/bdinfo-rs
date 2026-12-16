@@ -39,35 +39,34 @@ name: CI
 # requires. For the same reason, never rename or delete a job whose `name:`
 # string is a live required context (contexts match on that string).
 #
-# TWO TIERS. A pull request runs the `pr` tier: every job its areas fire, on
-# that job's x64 legs, and ci-ok reports on it. The `post` tier holds the
-# other legs of the multi-platform matrices — the aarch64 and macOS legs of
-# build + test, install + scan and the gui drive, the FROM-scratch scan of
-# the aarch64 binary and the gui packaging smoke on macOS. Those repeat on
-# other platforms a check the pull request already ran, so they run on
-# master after the merge, for the areas the merge touched. A red master run
-# files one rolling issue (the `master-issue` job below) and is fixed
-# forward; nothing reverts. The sweep's ungated call runs both tiers as
-# `all`, which is also the only tier that runs the link check.
-# classify-diff.ps1 decides the tier and splits the matrices' leg lists, and
-# its self-test pins every row of that decision; the plan job passes both to
-# every reusable. A single-leg job tests the tier against the value that
-# would SKIP it (`!= 'post'`), so a missing value runs the job rather than
-# silently skipping it.
+# TWO TIERS, both decided before the merge. Every job whose area fired runs
+# on the pull request, and ci-ok reports on all of them; the tier decides
+# only on how many platforms the multi-platform matrices run. Tier `pr` runs
+# their x64 legs — build + test, install + scan and the gui drive on
+# ubuntu-latest and windows-2025, the FROM-scratch scan of the x86_64 binary,
+# the gui packaging smoke on Linux and Windows. Tier `all` runs every leg,
+# plus the link check. A pull request gets `all` when it changes a build
+# input (a lockfile, a manifest, the toolchain, a cargo config or a pin):
+# those can break one platform without a line of source changing, and every
+# release changes one, since its version bump edits a Cargo.toml — so every
+# release commit has passed on every platform before it merges. Every other
+# pull request gets `pr`; the sweep runs `all` every 6 days, and the
+# `ci-full` label runs it on demand. classify-diff.ps1 decides the tier and
+# splits the leg lists, and its self-test pins every row of that decision.
 #
-# A master push repeats the `pr` tier only when no pull_request run verified
-# it. master takes only squash merges of branches required to be up to date,
-# so the pushed commit's TREE is byte-identical to the PR head tree a
-# successful pull_request run already verified. The plan job compares the
-# pushed tree id against the head trees of recent successful pull_request
-# runs; a match gets tier `post`. Tree identity also pins the workflow
+# A master push reruns nothing a pull_request run already verified. master
+# takes only squash merges of branches required to be up to date, so the
+# pushed commit's TREE is byte-identical to the PR head tree a successful
+# pull_request run already verified. The plan job compares the pushed tree
+# id against the head trees of recent successful pull_request runs; a match
+# emits should_run=false, which every downstream job's `if:` consumes,
+# ending the run with plan alone. Tree identity also pins the workflow
 # definition itself (the tree contains .github), so the matched run executed
-# exactly this gate. No match, an API failure, or a change to a file a build
-# or tool cache key reads gets tier `all` for the touched areas: the caches
-# save on master only, so a `pr`-tier job whose key moved must run here once
-# to save it. A `post` run whose areas own no `post` leg emits
-# should_run=false, which every downstream job's `if:` consumes, ending the
-# run with plan alone.
+# exactly this gate. One exception: a verified push that changes a build
+# input runs tier `pr`, because those files are also the build-cache keys
+# and the caches save on master only — so the keys pull requests restore get
+# saved. No match or an API failure runs tier `all` for the touched areas. A
+# red master run files one rolling issue (the `master-issue` job below).
 
 on:
   push:
@@ -106,7 +105,7 @@ concurrency:
   # A push gets a group of its own commit: a group holds one running and one
   # pending run, and a third arrival cancels the pending one even with
   # cancel-in-progress off, so three quick merges sharing a ref-keyed group
-  # would lose the second merge's `post` run. Every other event is namespaced
+  # would lose the second merge's run. Every other event is namespaced
   # by event and ref so that, should a workflow_call invocation from sweep.yml
   # ever be subject to this group (the caller's concurrency is the one that
   # governs a called run), a sweep could still never queue against — and
@@ -142,7 +141,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      # 'false' only on a `post` push run whose areas own no `post` leg. A
+      # 'false' only on a push whose tree a pull_request run verified. A
       # failed plan leaves every output empty, which is why each consumer
       # tests `!= 'false'` (see ci-ok).
       should_run: ${{ steps.classify.outputs.should_run }}
@@ -436,12 +435,11 @@ jobs:
   # latency: `plan` gates every other job, so its ~90 s (2026-08-15, before
   # the exhaustiveness pass early-exited) was paid by every pull request
   # before any gate job could start. Here it hides entirely behind gate jobs
-  # that run for minutes. A `pr`-tier job: a `post` run's tree already passed
-  # it on the pull request.
+  # that run for minutes.
   classifier:
     name: classifier self-test
     needs: plan
-    if: needs.plan.outputs.should_run != 'false' && needs.plan.outputs.tier != 'post'
+    if: needs.plan.outputs.should_run != 'false'
     runs-on: ubuntu-latest
     steps:
       # Sparse like `plan`'s: `git ls-files` reads the index, which a sparse
@@ -462,14 +460,12 @@ jobs:
   # The `if:` is the UNION of the areas those jobs consume — a caller that
   # never starts cannot skip its inner jobs individually — and every area it
   # unions is passed through, so each inner job keeps its own per-area `if:`.
-  # The union leaves the tier out on purpose: each inner job tests the tier
-  # itself, so a caller never has to know which tiers its jobs fall in, and a
-  # caller whose jobs all skip for the tier costs no runner.
   #
-  # The tier and the six leg lists reach every reusable that takes them; the
-  # lists already apply both the area and the tier (see classify-diff.ps1),
-  # so a matrix job with an empty list skips by its own `if:` —
-  # fromJson('[]') would fail the job instead.
+  # The tier reaches the reusables as six leg lists, one per multi-platform
+  # matrix, which already apply both the area and the tier (see
+  # classify-diff.ps1); a matrix job with an empty list skips by its own
+  # `if:` — fromJson('[]') would fail the job instead. repo.yml alone takes
+  # the tier itself, for the link check.
   core:
     name: core
     needs: plan
@@ -489,7 +485,6 @@ jobs:
       fuzz: ${{ needs.plan.outputs.fuzz }}
       pkg: ${{ needs.plan.outputs.pkg }}
       test: ${{ needs.plan.outputs.test }}
-      tier: ${{ needs.plan.outputs.tier }}
       test-os: ${{ needs.plan.outputs.test-os }}
       e2e-os: ${{ needs.plan.outputs.e2e-os }}
       isolation-targets: ${{ needs.plan.outputs.isolation-targets }}
@@ -541,7 +536,6 @@ jobs:
       gui: ${{ needs.plan.outputs.gui }}
       full: ${{ needs.plan.outputs.gui-full }}
       deps: ${{ needs.plan.outputs.deps }}
-      tier: ${{ needs.plan.outputs.tier }}
       test-os: ${{ needs.plan.outputs.gui-test-os }}
       package-os: ${{ needs.plan.outputs.package-os }}
       drive-os: ${{ needs.plan.outputs.drive-os }}
@@ -557,7 +551,6 @@ jobs:
     with:
       wasm: ${{ needs.plan.outputs.wasm }}
       deps: ${{ needs.plan.outputs.deps }}
-      tier: ${{ needs.plan.outputs.tier }}
 
   # The fan-in: the ONE result branch protection requires from this workflow
   # (beside two standalone checks outside it). Green = every gate job either
@@ -580,14 +573,11 @@ jobs:
   # equality test would skip ci-ok — a skipped required check satisfies
   # branch protection, so a plan failure would open the merge gate instead
   # of blocking it. The inequality skips only on the one value the classifier
-  # deliberately emits. The tier test follows the same rule: ci-ok is a
-  # `pr`-tier job, skipped only on the value `post`, so an empty tier from a
-  # failed plan still runs it. A `post` run's verdict goes to `master-issue`
-  # below instead; no required context reads a push run.
+  # deliberately emits.
   ci-ok:
     name: ci-ok
     needs: [plan, classifier, core, repo, gui, wasm]
-    if: ${{ !cancelled() && needs.plan.outputs.should_run != 'false' && needs.plan.outputs.tier != 'post' }}
+    if: ${{ !cancelled() && needs.plan.outputs.should_run != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every gate job succeeded or was skipped
@@ -606,8 +596,10 @@ jobs:
   # ONE rolling issue for red master push runs, labelled `ci-master` — never
   # `ci-sweep`, the label audit.yml's watchdog reads as "the sweep is
   # reporting for itself". No required context reads a push run, so this
-  # issue is where a red `post` leg surfaces; it is fixed forward, and a
-  # release is tagged only from a commit with no such issue open.
+  # issue is where a red master run surfaces — a cache-saving run after a
+  # build-input merge, or a run whose tree no pull_request run verified; it
+  # is fixed forward, and a release is tagged only from a commit with no such
+  # issue open.
   #
   # The issue records failed JOBS, not callers: a caller that succeeds in a
   # later run may have skipped the very job that failed (a core-only merge

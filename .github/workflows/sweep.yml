@@ -3,7 +3,7 @@ name: sweep
 # The completeness backstop that makes the orchestrator's area gating provably
 # non-weakening: every 6 days, run EVERYTHING — the whole ci.yml
 # orchestrator with every area forced in tier `all` (a workflow_call with a
-# non-PR/push event makes the plan job fire all areas and both of its tiers),
+# non-PR/push event makes the plan job fire all areas on every leg),
 # plus the expensive tier no other run carries: the full-crate `cargo mutants --in-place`
 # sweeps for EVERY crate — the root workspace (core + CLI, sharded) and the
 # gui and wasm sibling crates. These legs are the authoritative 0-missed
@@ -78,8 +78,8 @@ concurrency:
 
 jobs:
   # The whole PR/master gate, ungated: ci.yml's plan job sees a schedule /
-  # workflow_dispatch event and fires every area in tier `all` — the
-  # pull-request jobs, the after-merge jobs and the link check — including
+  # workflow_dispatch event and fires every area in tier `all` — every job
+  # on every leg, and the link check — including
   # the gui and wasm reusables. Skipped on tag pushes (see the header).
   orchestrator:
     name: orchestrator
