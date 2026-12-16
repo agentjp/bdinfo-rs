@@ -114,15 +114,22 @@ jobs:
         with:
           node-version: ${{ steps.pins.outputs.NODE }}
 
-      # As publish-npm.yml installs it. The pin exists for `npm stage
-      # publish`, which a dry run exercises without a login: it packs a
-      # throwaway package and only warns that no credentials are configured
-      # (npm 12.2.2, 2026-12-16). An npm without the command fails here.
+      # As publish-npm.yml installs it, with the same scoped zizmor ignore —
+      # which zizmor reads only as a YAML comment, so the install is its own
+      # one-line step.
+      - name: Install npm at its pin
+        env:
+          NPM: ${{ steps.pins.outputs.NPM }}
+        run: npm install -g "npm@$NPM" # zizmor: ignore[adhoc-packages]
+
+      # The pin exists for `npm stage publish`, which a dry run exercises
+      # without a login: it packs a throwaway package and only warns that no
+      # credentials are configured (npm 12.2.2, 2026-12-16). An npm without
+      # the command fails here.
       - name: npm
         env:
           NPM: ${{ steps.pins.outputs.NPM }}
         run: |
-          npm install -g "npm@$NPM" # zizmor: ignore[adhoc-packages]
           test "$(npm --version)" = "$NPM" || { echo "::error::npm --version is $(npm --version), the pin is $NPM"; exit 1; }
           mkdir -p "$RUNNER_TEMP/stage-rehearsal"
           cd "$RUNNER_TEMP/stage-rehearsal"
