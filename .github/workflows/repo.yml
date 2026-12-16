@@ -14,10 +14,18 @@ name: repo
 # are the caller's — so it can never fire on its own and never needs a paths
 # filter.
 #
+# TIERS (ci.yml's header carries the scheme). Every job here tests the `tier`
+# input on top of its area. The YAML, TOML, zizmor and spell-check jobs are
+# `pr`-tier: a pull request runs them, and a `post` run skips them, its tree
+# having passed them on the pull request. `Check links` belongs to neither
+# tier and runs only in tier `all` — the sweep, a ci-full pull request, or a
+# push that repeats both tiers — because its verdict follows external hosts
+# as much as the diff.
+#
 # Two scanners here have verdicts that change without the repository changing:
 # zizmor (a newly-disclosed vulnerable action) and links (an external page that
-# moved). sweep.yml re-runs both on its schedule: its ungated call of ci.yml
-# fires every area, this file included.
+# moved). sweep.yml re-runs both every 6 days: its ungated call of ci.yml
+# fires every area in tier `all`, this file included.
 #
 # Every job here scans the tree rather than producing an artifact from it, so
 # every verdict is arch-invariant and each job runs on `ubuntu-24.04-arm`
@@ -48,6 +56,10 @@ on:
         description: A file lychee can read a URL out of changed.
         required: true
         type: string
+      tier:
+        description: The run's tier — pr, post or all (see ci.yml's header).
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -73,7 +85,7 @@ jobs:
   # local gate. The job name predates that third check.
   yaml:
     name: lint YAML (action-validator + ryl)
-    if: inputs.yaml == 'true'
+    if: inputs.yaml == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,7 +158,8 @@ jobs:
           ./.github/scripts/check-trusted-publishing-triggers.ps1
 
       # Every rolling-issue workflow finds its open issue through this lookup,
-      # and those run only on schedules and tags — see the script.
+      # and those file only from schedules, tags and master pushes — see the
+      # script.
       - name: Self-test the rolling-issue lookup
         shell: pwsh
         run: ./.github/scripts/find-open-issue.ps1 -SelfTest
@@ -159,7 +172,7 @@ jobs:
   # (Folded in from the former toml.yml.)
   taplo:
     name: lint TOML (taplo)
-    if: inputs.toml == 'true'
+    if: inputs.toml == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -197,7 +210,7 @@ jobs:
   # vulnerability surfaces between pushes.
   zizmor:
     name: zizmor (workflow security)
-    if: inputs.workflows == 'true'
+    if: inputs.workflows == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -229,7 +242,7 @@ jobs:
   # job compiles the workspace, which a Markdown edit cannot affect.
   typos:
     name: spell-check (typos)
-    if: inputs.typos == 'true'
+    if: inputs.typos == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -245,9 +258,11 @@ jobs:
       - name: Typos
         run: typos
 
+  # Tier `all` only (see the header), tested as "neither of the narrower
+  # tiers" so that a missing tier runs the job rather than skipping it.
   links:
     name: Check links
-    if: inputs.links == 'true'
+    if: inputs.links == 'true' && inputs.tier != 'pr' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

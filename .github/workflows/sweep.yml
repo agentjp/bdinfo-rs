@@ -2,9 +2,9 @@ name: sweep
 
 # The completeness backstop that makes the orchestrator's area gating provably
 # non-weakening: every 6 days, run EVERYTHING — the whole ci.yml
-# orchestrator with every area forced (a workflow_call with a non-PR/push
-# event makes the plan job fire all areas), plus the expensive tier the PR
-# path deliberately does not carry: the full-crate `cargo mutants --in-place`
+# orchestrator with every area forced in tier `all` (a workflow_call with a
+# non-PR/push event makes the plan job fire all areas and both of its tiers),
+# plus the expensive tier no other run carries: the full-crate `cargo mutants --in-place`
 # sweeps for EVERY crate — the root workspace (core + CLI, sharded) and the
 # gui and wasm sibling crates. These legs are the authoritative 0-missed
 # mutation bar for the whole repo; there is no local full-sweep ritual.
@@ -78,8 +78,9 @@ concurrency:
 
 jobs:
   # The whole PR/master gate, ungated: ci.yml's plan job sees a schedule /
-  # workflow_dispatch event and fires every area, including the gui and wasm
-  # reusables. Skipped on tag pushes (see the header).
+  # workflow_dispatch event and fires every area in tier `all` — the
+  # pull-request jobs, the after-merge jobs and the link check — including
+  # the gui and wasm reusables. Skipped on tag pushes (see the header).
   orchestrator:
     name: orchestrator
     if: github.event_name != 'push'
@@ -89,17 +90,22 @@ jobs:
     # job (conclusion `startup_failure`, zero jobs, zero check runs, so the
     # `report` job below never runs and files nothing). This block must
     # therefore stay a superset of every permission any job inside ci.yml and
-    # the workflows it calls declares; today that is ci.yml's `plan` job
-    # alone. Job-level, not workflow-level: the mutants legs below keep the
-    # narrow default.
+    # the workflows it calls declares; today those are ci.yml's `plan` job
+    # (actions, pull-requests) and its `master-issue` job (actions, issues).
+    # Job-level, not workflow-level: the mutants legs below keep the narrow
+    # default.
     #
-    # A workflow_call invocation uses neither elevated scope — `plan` reads
-    # workflow runs only on `push` and pull-request files only on
-    # `pull_request` — but permissions are static, evaluated before any event
-    # condition, so the grant is required all the same.
+    # A workflow_call invocation uses none of the elevated scopes — `plan`
+    # reads workflow runs only on `push` and pull-request files only on
+    # `pull_request`, and `master-issue` runs on `push` alone — but
+    # permissions are static, evaluated before any event condition, so the
+    # grant is required all the same. The grant is a ceiling, not a token:
+    # each job inside ci.yml still gets only the permissions it declares, so
+    # `issues: write` here reaches no job that runs under the sweep.
     permissions:
       actions: read
       contents: read
+      issues: write
       pull-requests: read
     uses: $/.github/workflows/ci.yml
 

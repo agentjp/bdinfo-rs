@@ -25,9 +25,9 @@ name: CI
 # rule claims. That self-test is its own job here, running beside the gate
 # jobs: it makes an unclassified file a failure rather than a silent skip, and
 # reaching ci-ok is what gives it teeth. So gating rests on the rules
-# themselves; sweep.yml
-# re-runs this orchestrator UNGATED on master daily so that environment drift
-# (runner images, toolchain point releases, link rot) is caught as well.
+# themselves; sweep.yml re-runs this orchestrator UNGATED on master every 6
+# days so that environment drift (runner images, toolchain point releases,
+# link rot) is caught as well.
 #
 # WHY plan + `if:`, never `on.paths:`, on anything required: a job skipped via
 # `if:` still reports a check-run with conclusion `skipped`, which satisfies a
@@ -39,25 +39,43 @@ name: CI
 # requires. For the same reason, never rename or delete a job whose `name:`
 # string is a live required context (contexts match on that string).
 #
-# A master push first asks whether its run is needed at all. master takes
-# only squash merges of branches required to be up to date, so the pushed
-# commit's TREE is byte-identical to the PR head tree a successful
-# pull_request run already verified — and no required context reads a push
-# run's verdict. The plan job compares the pushed tree id against the head
-# trees of recent successful pull_request runs and on a match emits
+# TWO TIERS. A pull request runs the `pr` tier: every job its areas fire, on
+# that job's x64 legs, and ci-ok reports on it. The `post` tier holds the
+# other legs of the multi-platform matrices — the aarch64 and macOS legs of
+# build + test, install + scan and the gui drive, the FROM-scratch scan of
+# the aarch64 binary and the gui packaging smoke on macOS. Those repeat on
+# other platforms a check the pull request already ran, so they run on
+# master after the merge, for the areas the merge touched. A red master run
+# files one rolling issue (the `master-issue` job below) and is fixed
+# forward; nothing reverts. The sweep's ungated call runs both tiers as
+# `all`, which is also the only tier that runs the link check.
+# classify-diff.ps1 decides the tier and splits the matrices' leg lists, and
+# its self-test pins every row of that decision; the plan job passes both to
+# every reusable. A single-leg job tests the tier against the value that
+# would SKIP it (`!= 'post'`), so a missing value runs the job rather than
+# silently skipping it.
+#
+# A master push repeats the `pr` tier only when no pull_request run verified
+# it. master takes only squash merges of branches required to be up to date,
+# so the pushed commit's TREE is byte-identical to the PR head tree a
+# successful pull_request run already verified. The plan job compares the
+# pushed tree id against the head trees of recent successful pull_request
+# runs; a match gets tier `post`. Tree identity also pins the workflow
+# definition itself (the tree contains .github), so the matched run executed
+# exactly this gate. No match, an API failure, or a change to a file a build
+# or tool cache key reads gets tier `all` for the touched areas: the caches
+# save on master only, so a `pr`-tier job whose key moved must run here once
+# to save it. A `post` run whose areas own no `post` leg emits
 # should_run=false, which every downstream job's `if:` consumes, ending the
-# run with plan alone. Tree identity also pins the workflow definition
-# itself (the tree contains .github), so the matched run executed exactly
-# this gate. Any API failure fails open to should_run=true, and sweep.yml
-# still runs everything on master daily, so environment drift stays caught.
+# run with plan alone.
 
 on:
   push:
     branches: [master]
   pull_request:
-  # sweep.yml invokes the whole orchestrator daily (and on demand) with every
-  # area forced — the completeness backstop that makes the PR-path gating
-  # provably non-weakening.
+  # sweep.yml invokes the whole orchestrator every 6 days (and on demand)
+  # with every area forced, in tier `all` — the completeness backstop that
+  # makes the area gating provably non-weakening.
   workflow_call:
 
 permissions:
@@ -85,29 +103,34 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
-  # Namespaced by event so that, should a workflow_call invocation from
-  # sweep.yml ever be subject to this group (the caller's concurrency is the
-  # one that governs a called run), a sweep could still never queue against —
-  # and supersede — a master-push run on the same ref.
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  # PR-only: rapid sequential squash-merges must each keep their master run.
+  # A push gets a group of its own commit: a group holds one running and one
+  # pending run, and a third arrival cancels the pending one even with
+  # cancel-in-progress off, so three quick merges sharing a ref-keyed group
+  # would lose the second merge's `post` run. Every other event is namespaced
+  # by event and ref so that, should a workflow_call invocation from sweep.yml
+  # ever be subject to this group (the caller's concurrency is the one that
+  # governs a called run), a sweep could still never queue against — and
+  # supersede — a master-push run.
+  group: ${{ github.event_name == 'push' && format('ci-push-{0}', github.sha) || format('ci-{0}-{1}', github.event_name, github.ref) }}
+  # Pull requests only: a newer push to a PR branch supersedes its run.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Classify the event's changed files into areas. The rules, the mechanism
-  # behind each one and the self-test that holds them honest all live in
-  # .github/scripts/classify-diff.ps1; this job only decides WHICH files to
-  # hand it.
+  # Classify the event's changed files into areas and pick the run's tier.
+  # The rules, the tier decision and the self-test that holds them honest all
+  # live in .github/scripts/classify-diff.ps1; this job only does the API
+  # lookups — WHICH files changed, and whether a pull_request run already
+  # verified a pushed tree — and hands their results to it.
   #
   # Fail-safes: if the diff cannot be computed (missing before-SHA,
   # force-push, an API error, a files list at an endpoint's cap) every area
-  # fires; so does the `ci-full` PR label. Labels are read from the event
-  # payload, so apply the label BEFORE a push or a close/reopen — a bare
-  # re-run replays the old payload without it.
+  # fires in tier `all`; so does the `ci-full` PR label. Labels are read from
+  # the event payload, so apply the label BEFORE a push or a close/reopen — a
+  # bare re-run replays the old payload without it.
   plan:
     name: plan (classify the diff into areas)
     runs-on: ubuntu-latest
-    # The default token carries contents: read only; the tree-identity skip
+    # The default token carries contents: read only; the tree-identity lookup
     # lists workflow runs (actions) and the classifier reads the PR's files
     # (pull-requests).
     #
@@ -119,10 +142,11 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      # 'false' only when the tree-identity step proved this pushed tree
-      # already passed a pull_request run; defaults to 'true' on every other
-      # event, where the step is skipped and its output empty.
-      should_run: ${{ steps.skip.outputs.should_run || 'true' }}
+      # 'false' only on a `post` push run whose areas own no `post` leg. A
+      # failed plan leaves every output empty, which is why each consumer
+      # tests `!= 'false'` (see ci-ok).
+      should_run: ${{ steps.classify.outputs.should_run }}
+      tier: ${{ steps.classify.outputs.tier }}
       core: ${{ steps.classify.outputs.core }}
       gui: ${{ steps.classify.outputs.gui }}
       gui-full: ${{ steps.classify.outputs.gui-full }}
@@ -139,7 +163,11 @@ jobs:
       typos: ${{ steps.classify.outputs.typos }}
       test: ${{ steps.classify.outputs.test }}
       test-os: ${{ steps.classify.outputs.test-os }}
-      test-os-pr: ${{ steps.classify.outputs.test-os-pr }}
+      e2e-os: ${{ steps.classify.outputs.e2e-os }}
+      isolation-targets: ${{ steps.classify.outputs.isolation-targets }}
+      gui-test-os: ${{ steps.classify.outputs.gui-test-os }}
+      package-os: ${{ steps.classify.outputs.package-os }}
+      drive-os: ${{ steps.classify.outputs.drive-os }}
     steps:
       # Depth 1, .github only: the diff comes from the API, so the checkout
       # exists to run the classifier. The fixture discs never materialize
@@ -154,9 +182,9 @@ jobs:
       # the merge — and only the TREE survives the squash, so each
       # candidate's tree id comes from its commit object. Bounded at the last
       # 20 successful runs; no match, an empty list, or any API failure falls
-      # open to should_run=true.
-      - name: Skip a push whose tree a pull_request run already verified
-        id: skip
+      # open to verified=false, which plans tier `all`.
+      - name: Look up whether a pull_request run already verified this tree
+        id: verify
         if: github.event_name == 'push'
         shell: pwsh
         env:
@@ -165,7 +193,7 @@ jobs:
           PUSHED: ${{ github.sha }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $should = 'true'
+          $verified = 'false'
           $matched = ''
           $pushedTree = gh api "repos/$env:REPO/commits/$env:PUSHED" --jq '.commit.tree.sha'
           if ($LASTEXITCODE -eq 0 -and $pushedTree) {
@@ -174,18 +202,18 @@ jobs:
             foreach ($sha in $heads) {
               $tree = gh api "repos/$env:REPO/commits/$sha" --jq '.commit.tree.sha'
               if ($LASTEXITCODE -eq 0 -and $tree -eq $pushedTree) {
-                $should = 'false'
+                $verified = 'true'
                 $matched = $sha
                 break
               }
             }
           }
-          "should_run=$should" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          if ($should -eq 'false') {
-            Write-Host "tree $pushedTree already verified by the pull_request run on $matched — skipping"
+          "verified=$verified" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if ($verified -eq 'true') {
+            Write-Host "tree $pushedTree already verified by the pull_request run on $matched"
           }
           else {
-            Write-Host 'no successful pull_request run with an identical tree — running everything'
+            Write-Host 'no successful pull_request run with an identical tree'
           }
           # A gh failure handled fail-open above leaves a non-zero exit code
           # that the pwsh step wrapper would otherwise propagate as a step
@@ -203,6 +231,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
           CI_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
+          VERIFIED: ${{ steps.verify.outputs.verified }}
         run: |
           $ErrorActionPreference = 'Stop'
           $mode = 'diff'
@@ -259,22 +288,24 @@ jobs:
             $mode = 'all'; $reason = "$($env:EVENT) event — the sweep runs everything"
           }
 
-          $areas = if ($mode -eq 'all') {
+          # A diff mode is always a pull_request or push event, so -Event
+          # names one the script accepts.
+          $plan = if ($mode -eq 'all') {
             ./.github/scripts/classify-diff.ps1 -All
           }
           else {
-            $changed | ./.github/scripts/classify-diff.ps1
+            $changed | ./.github/scripts/classify-diff.ps1 -Event $env:EVENT -TreeVerified:($env:VERIFIED -eq 'true')
           }
 
-          $areas | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $plan | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
           Write-Host "mode: $mode$(if ($reason) { " ($reason)" })"
           if ($mode -eq 'diff') {
             Write-Host 'changed files:'
             $changed | ForEach-Object { Write-Host "  $_" }
           }
-          Write-Host 'areas:'
-          $areas | ForEach-Object { Write-Host "  $_" }
+          Write-Host 'plan:'
+          $plan | ForEach-Object { Write-Host "  $_" }
           # A gh failure handled fail-open above leaves a non-zero exit code
           # that the pwsh step wrapper would otherwise propagate as a step
           # failure.
@@ -282,11 +313,11 @@ jobs:
 
   # Incremental mutation testing on the PR diff: every line a pull request
   # changes must be killed by a test that FAILS when the line is mutated. The
-  # full-tree sweep (~hours) lives in sweep.yml (sharded, daily + release
-  # tags); this PR-scoped slice (cargo mutants --in-diff, via the mutate-crate
-  # composite) is fast. It reads the tracked .cargo/mutants.toml policy and
-  # the `mutants` nextest profile (.config/nextest.toml) — both published, so
-  # CI mutates exactly as the local gate does.
+  # full-tree sweep (~hours) lives in sweep.yml (sharded, every 6 days +
+  # release tags); this PR-scoped slice (cargo mutants --in-diff, via the
+  # mutate-crate composite) is fast. It reads the tracked .cargo/mutants.toml
+  # policy and the `mutants` nextest profile (.config/nextest.toml) — both
+  # published, so CI mutates exactly as the local gate does.
   #
   # ADVISORY, by design: this job is intentionally NOT in branch protection's
   # required status checks AND NOT in ci-ok's `needs`. cargo-mutants --in-diff
@@ -294,7 +325,7 @@ jobs:
   # mutant runs in ceil(n/cores) nextest-terminate waves), so gating merges on
   # it would let an environment artifact block an unrelated PR. The
   # AUTHORITATIVE "0 missed mutants" gate is sweep.yml's sharded full sweep
-  # (daily when the workspace changed + release tags); this surfaces
+  # (every 6 days when the workspace changed + release tags); this surfaces
   # regressions early but does not block. Keep it out of the required set,
   # out of ci-ok, and out of core.yml — a failure inside a called workflow
   # reddens its caller, which is in ci-ok's `needs`.
@@ -325,7 +356,7 @@ jobs:
   # nothing to mutate. Same ADVISORY posture and false-TIMEOUT rationale as
   # `mutants` above: not required, not in ci-ok's needs, not inside a
   # reusable. The authoritative full-crate 0-missed bar lives in sweep.yml
-  # (daily when the crate changed + release tags).
+  # (every 6 days when the crate changed + release tags).
   #
   # The sweep's tree-hash marker short-circuits this job too, RESTORE-ONLY: a
   # marker hit means this byte-identical crate tree (+ toolchain) already
@@ -405,11 +436,12 @@ jobs:
   # latency: `plan` gates every other job, so its ~90 s (2026-08-15, before
   # the exhaustiveness pass early-exited) was paid by every pull request
   # before any gate job could start. Here it hides entirely behind gate jobs
-  # that run for minutes.
+  # that run for minutes. A `pr`-tier job: a `post` run's tree already passed
+  # it on the pull request.
   classifier:
     name: classifier self-test
     needs: plan
-    if: needs.plan.outputs.should_run != 'false'
+    if: needs.plan.outputs.should_run != 'false' && needs.plan.outputs.tier != 'post'
     runs-on: ubuntu-latest
     steps:
       # Sparse like `plan`'s: `git ls-files` reads the index, which a sparse
@@ -430,6 +462,14 @@ jobs:
   # The `if:` is the UNION of the areas those jobs consume — a caller that
   # never starts cannot skip its inner jobs individually — and every area it
   # unions is passed through, so each inner job keeps its own per-area `if:`.
+  # The union leaves the tier out on purpose: each inner job tests the tier
+  # itself, so a caller never has to know which tiers its jobs fall in, and a
+  # caller whose jobs all skip for the tier costs no runner.
+  #
+  # The tier and the six leg lists reach every reusable that takes them; the
+  # lists already apply both the area and the tier (see classify-diff.ps1),
+  # so a matrix job with an empty list skips by its own `if:` —
+  # fromJson('[]') would fail the job instead.
   core:
     name: core
     needs: plan
@@ -449,12 +489,10 @@ jobs:
       fuzz: ${{ needs.plan.outputs.fuzz }}
       pkg: ${{ needs.plan.outputs.pkg }}
       test: ${{ needs.plan.outputs.test }}
-      # Pull requests take the classifier's shrunk matrix — no aarch64
-      # Linux/Windows legs; those run on master pushes and the daily sweep,
-      # which pass the full list here. A matrix shrunk by expression still
-      # reports each remaining leg normally; nothing here is a required
-      # context, so the absent legs hang no PR.
-      test-os: ${{ github.event_name == 'pull_request' && needs.plan.outputs.test-os-pr || needs.plan.outputs.test-os }}
+      tier: ${{ needs.plan.outputs.tier }}
+      test-os: ${{ needs.plan.outputs.test-os }}
+      e2e-os: ${{ needs.plan.outputs.e2e-os }}
+      isolation-targets: ${{ needs.plan.outputs.isolation-targets }}
 
   # The whole-tree scanners: YAML, TOML, workflow security, spelling, links.
   # Same caller shape as `core` above.
@@ -475,6 +513,7 @@ jobs:
       workflows: ${{ needs.plan.outputs.workflows }}
       typos: ${{ needs.plan.outputs.typos }}
       links: ${{ needs.plan.outputs.links }}
+      tier: ${{ needs.plan.outputs.tier }}
 
   # The sibling-crate gates, invoked as workflow_call reusables so their job
   # content stays with their crates while the plan gates them here. Their
@@ -486,9 +525,9 @@ jobs:
   # Same caller shape as `core` above: the `if:` is the UNION of the areas the
   # inner jobs consume, each passed through as an input. `gui` alone (a
   # bdinfo-rs-core edit reaching the crate through the path-dependency edge)
-  # runs the gui build + test and checks jobs; `gui-full` (a gui-path or
-  # toolchain change) adds the drive, packaging and mosaic jobs; `deps` runs
-  # both crates' msrv jobs.
+  # runs the gui build + test and checks jobs; `gui-full` (a gui-path,
+  # toolchain or pin change) adds the drive, packaging and mosaic jobs;
+  # `deps` runs both crates' msrv jobs.
   gui:
     name: gui
     needs: plan
@@ -502,6 +541,10 @@ jobs:
       gui: ${{ needs.plan.outputs.gui }}
       full: ${{ needs.plan.outputs.gui-full }}
       deps: ${{ needs.plan.outputs.deps }}
+      tier: ${{ needs.plan.outputs.tier }}
+      test-os: ${{ needs.plan.outputs.gui-test-os }}
+      package-os: ${{ needs.plan.outputs.package-os }}
+      drive-os: ${{ needs.plan.outputs.drive-os }}
 
   wasm:
     name: wasm
@@ -514,9 +557,10 @@ jobs:
     with:
       wasm: ${{ needs.plan.outputs.wasm }}
       deps: ${{ needs.plan.outputs.deps }}
+      tier: ${{ needs.plan.outputs.tier }}
 
-  # The fan-in: the ONE result branch protection requires (plus the three
-  # standalone checks outside this workflow). Green = every gate job either
+  # The fan-in: the ONE result branch protection requires from this workflow
+  # (beside two standalone checks outside it). Green = every gate job either
   # succeeded or was skipped by the plan; red = anything failed, was
   # cancelled, or never ran because a `needs` upstream failed.
   #
@@ -535,12 +579,15 @@ jobs:
   # that consumes it: when plan itself fails its outputs are EMPTY, and an
   # equality test would skip ci-ok — a skipped required check satisfies
   # branch protection, so a plan failure would open the merge gate instead
-  # of blocking it. The inequality skips only on the one value the
-  # tree-identity step deliberately emits.
+  # of blocking it. The inequality skips only on the one value the classifier
+  # deliberately emits. The tier test follows the same rule: ci-ok is a
+  # `pr`-tier job, skipped only on the value `post`, so an empty tier from a
+  # failed plan still runs it. A `post` run's verdict goes to `master-issue`
+  # below instead; no required context reads a push run.
   ci-ok:
     name: ci-ok
     needs: [plan, classifier, core, repo, gui, wasm]
-    if: ${{ !cancelled() && needs.plan.outputs.should_run != 'false' }}
+    if: ${{ !cancelled() && needs.plan.outputs.should_run != 'false' && needs.plan.outputs.tier != 'post' }}
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every gate job succeeded or was skipped
@@ -555,3 +602,145 @@ jobs:
             exit 1
           fi
           echo "ci-ok: every gate job succeeded or was skipped"
+
+  # ONE rolling issue for red master push runs, labelled `ci-master` — never
+  # `ci-sweep`, the label audit.yml's watchdog reads as "the sweep is
+  # reporting for itself". No required context reads a push run, so this
+  # issue is where a red `post` leg surfaces; it is fixed forward, and a
+  # release is tagged only from a commit with no such issue open.
+  #
+  # The issue records failed JOBS, not callers: a caller that succeeds in a
+  # later run may have skipped the very job that failed (a core-only merge
+  # runs `gui` without the drive), so only that job's own success proves the
+  # failure gone. Each push run that executes jobs reads the recorded list
+  # back from the issue body, drops every job that succeeded in this run,
+  # adds every job that failed in it, and closes the issue once the list is
+  # empty — which a re-run of the failed jobs and a fix-forward merge both
+  # reach. A job this run skipped stays listed. When the jobs API cannot be
+  # read, a failed caller is recorded under its own name instead, which only
+  # that caller's later success clears.
+  #
+  # Push runs only: a pull request's red shows on the PR, and the sweep files
+  # its own issue. Skipped on a run that ends after plan, which executes
+  # nothing to judge.
+  master-issue:
+    name: rolling master issue
+    needs: [plan, classifier, core, repo, gui, wasm]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.plan.outputs.should_run != 'false' }}
+    runs-on: ubuntu-latest
+    # actions: read lists this run's jobs; issues: write files the issue.
+    #
+    # COUPLED to sweep.yml's `orchestrator` job, like plan's block: GitHub
+    # checks a called job's permissions against its caller's before any `if:`
+    # is evaluated, so this job needs its grant there although it never runs
+    # under the sweep.
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/find-open-issue.ps1
+          sparse-checkout-cone-mode: false
+
+      - name: File, refresh or close the rolling issue
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULTS: ${{ toJSON(needs) }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Gh {
+            $out = gh @args
+            if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') exited $LASTEXITCODE" }
+            $out
+          }
+          $needs = $env:RESULTS | ConvertFrom-Json
+          $green = 'success', 'skipped'
+
+          # This run's jobs from its latest attempt, so a re-run of the failed
+          # jobs judges its own verdicts. $null when the API cannot answer.
+          $jobs = $null
+          $rows = @(gh api "repos/$env:GH_REPO/actions/runs/$env:RUN_ID/jobs?filter=latest&per_page=100" --paginate --jq '.jobs[] | [.name, (.conclusion // "")] | @tsv')
+          if ($LASTEXITCODE -eq 0) {
+            $jobs = @($rows | ForEach-Object { $n, $c = $_ -split "`t", 2; [pscustomobject]@{ Name = $n; Conclusion = $c } })
+          }
+          else { Write-Host 'The jobs API did not answer; a failed caller is recorded under its own name.' }
+
+          # A caller's jobs render as `<caller> / <job>`; plan and classifier
+          # run no inner jobs and are recorded under their `needs` key.
+          $failed = @(foreach ($p in $needs.PSObject.Properties) {
+              if ($p.Value.result -in $green) { continue }
+              $inner = @(if ($jobs) { $jobs | Where-Object { $_.Name -like "$($p.Name) / *" -and $_.Conclusion -notin $green } })
+              if ($inner.Count) { $inner.Name } else { $p.Name }
+            })
+
+          function Test-Proven([string] $Entry) {
+            $own = $needs.PSObject.Properties[$Entry]
+            if ($own) { return $own.Value.result -eq 'success' }
+            if (-not $jobs) { return $false }
+            return [bool] @($jobs | Where-Object { $_.Name -eq $Entry -and $_.Conclusion -eq 'success' }).Count
+          }
+
+          Invoke-Gh label create ci-master --color ededed --description 'Master push-run failures' --force | Out-Null
+          # `automated` is the class marker every workflow-filed issue carries,
+          # so `is:open -label:automated` is the human inbox; fuzz-compact.yml's
+          # report job carries the argument for it.
+          Invoke-Gh label create automated --color ededed --description 'Filed by a workflow, not by a person' --force | Out-Null
+          . ./.github/scripts/find-open-issue.ps1
+          $existing = Find-OpenIssue -Label ci-master
+
+          # The recorded list lives in an HTML comment at the end of the body.
+          # An issue without one (a person rewrote the body) is never closed
+          # from here, since nothing says what it waits for.
+          $recorded = @()
+          $listed = $true
+          if ($existing) {
+            $text = (Invoke-Gh issue view $existing --json body --jq .body) -join "`n"
+            $m = [regex]::Match($text, '<!-- ci-master-jobs: (.*?) -->')
+            if ($m.Success) { $recorded = @($m.Groups[1].Value | ConvertFrom-Json) } else { $listed = $false }
+          }
+
+          $list = @(@($recorded | Where-Object { -not (Test-Proven $_) }) + $failed | Sort-Object -Unique)
+          if ($list.Count -eq 0) {
+            if (-not $existing) { Write-Host 'Master run green; nothing to file.' }
+            elseif (-not $listed) { Write-Host "Issue #$existing records no job list; leaving it for a person." }
+            else {
+              Invoke-Gh issue close $existing --comment "Every job this issue listed has succeeded since: $env:RUN_URL" | Out-Null
+              Write-Host "Closed issue #$existing"
+            }
+            exit 0
+          }
+          if ($failed.Count -eq 0 -and $list.Count -eq $recorded.Count) {
+            Write-Host "Nothing failed and nothing listed was re-verified; issue #$existing still waits for: $($list -join '; ')"
+            exit 0
+          }
+
+          $callers = @($list | ForEach-Object { ($_ -split ' / ', 2)[0] } | Sort-Object -Unique)
+          $title = "Master CI failed: $($callers -join ', ')"
+          $body = @(
+            'A CI run on master failed, and no later push run has re-verified these jobs:'
+            ''
+            @($list | ForEach-Object { "- $_" })
+            ''
+            "Last updated by: $env:RUN_URL (commit $env:SHA)"
+            ''
+            'This is one rolling issue. Each master push run that executes jobs refreshes it, and it closes itself once every job listed above has succeeded in a later push run: a re-run of the failed jobs, or a fix-forward merge that runs them. A job a later run skips stays listed. Tag a release only while this issue is closed.'
+            ''
+            "<!-- ci-master-jobs: $(ConvertTo-Json -InputObject @($list) -Compress) -->"
+          ) -join "`n"
+          if ($existing) {
+            Invoke-Gh issue edit $existing --title $title --body $body --add-label automated | Out-Null
+            if ($failed.Count) { Invoke-Gh issue comment $existing --body "Red again: $env:RUN_URL" | Out-Null }
+            Write-Host "Updated issue #$existing"
+          }
+          else {
+            Invoke-Gh issue create --title $title --body $body --label ci-master --label automated | Out-Null
+            Write-Host 'Filed the rolling issue'
+          }
