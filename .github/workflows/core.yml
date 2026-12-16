@@ -15,6 +15,18 @@ name: core
 # (…)`). This file carries no triggers and no concurrency of its own — both are
 # the caller's — so it can never fire on its own and never needs a paths filter.
 #
+# TIERS (ci.yml's header carries the scheme; classify-diff.ps1 decides it). A
+# pull request runs every job below whose area fired. The three
+# multi-platform matrices split across the tiers: build + test and install +
+# scan run their ubuntu-latest and windows-2025 legs on the pull request and
+# their aarch64 and macOS legs on master after the merge, and the
+# FROM-scratch scan runs the x86_64 binary on the pull request and the
+# aarch64 one after the merge. Between 2026-08-16 and 2026-11-18 no defect CI
+# caught was specific to one platform. Those three take their legs as JSON
+# inputs (`test-os`, `e2e-os`, `isolation-targets`) that classify-diff.ps1
+# has already filtered by area and tier; every other job runs whole on the
+# pull request and tests `tier != 'post'`.
+#
 # RUNNER ARCH — a job that runs on exactly ONE Linux runner and whose verdict is
 # arch-INVARIANT runs on `ubuntu-24.04-arm` (here: lint, coverage, msrv, deny,
 # vet, release-yaml). Measured on this repository's runs (2026-08-02), the arm
@@ -58,16 +70,33 @@ on:
         required: true
         type: string
       test:
-        description: Whether build + test runs at all — true when `core` or `canary` fired.
+        description: Whether build + test is in play at all — true when `core` or `canary` fired.
+        required: true
+        type: string
+      tier:
+        description: The run's tier — pr, post or all (see ci.yml's header).
         required: true
         type: string
       test-os:
         description: >-
-          The build + test matrix as a JSON array. The classifier emits six
-          legs for `core` and two for `canary`; on pull requests the caller
-          passes the classifier's shrunk variant instead, which drops the two
-          aarch64 Linux/Windows legs (those run on master pushes and the
-          daily sweep).
+          The build + test matrix as a JSON array of runner labels: for
+          `core`, ubuntu-latest and windows-2025 in the pr tier, the aarch64
+          and macOS runners in the post tier, all six in tier all; for
+          `canary` alone, the two x64 runners outside the post tier.
+        required: true
+        type: string
+      e2e-os:
+        description: >-
+          The install + scan matrix as a JSON array of runner labels: for
+          `core`, ubuntu-latest and windows-2025 in the pr tier, the aarch64
+          and macOS runners in the post tier, all six in tier all.
+        required: true
+        type: string
+      isolation-targets:
+        description: >-
+          The FROM-scratch scan matrix as a JSON array of static-musl target
+          triples: for `core`, the x86_64 triple in the pr tier, the aarch64
+          triple in the post tier, both in tier all.
         required: true
         type: string
 
@@ -86,18 +115,18 @@ env:
 jobs:
   test:
     name: build + test (${{ matrix.os }})
-    if: inputs.test == 'true'
+    # The leg list carries the tier: it is empty when no leg of this run's
+    # tier is in play.
+    if: inputs.test == 'true' && inputs.test-os != '[]'
     runs-on: ${{ matrix.os }}
     # One native runner per RELEASED binary — x86_64 AND aarch64 across Linux,
     # Windows and macOS — so `cargo test` (including the real-disc end-to-end scan
     # in tests/cli.rs) runs on every architecture we ship. arm64 Linux/Windows
     # and Intel macOS are standard GitHub-hosted runners, free for public
-    # repos. The OS list arrives as an input — the full six for `core`, one
-    # leg per shell family for `canary`, and on pull requests the caller's
-    # shrunk `core` variant without the two aarch64 Linux/Windows legs, whose
-    # verdicts come from master pushes and the daily sweep instead (the
-    # windows-11-arm legs were the whole run's pacing jobs); keep the lists in
-    # classify-diff.ps1 in lockstep with the six dist-workspace.toml targets.
+    # repos. The OS list arrives as an input (see `test-os` above): a pull
+    # request runs the two x64 legs, and master runs the other four after the
+    # merge. classify-diff.ps1 holds the runner lists; keep them in lockstep
+    # with the six dist-workspace.toml targets.
     strategy:
       fail-fast: false
       matrix:
@@ -110,8 +139,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Cache write-discipline (wgpu): PR-branch saves are invisible to
-          # every other PR, so only master runs (pushes + the daily sweep)
-          # save; PRs restore the master-seeded cache.
+          # every other PR, so only master runs (pushes + the sweep) save; PRs
+          # restore the master-seeded cache. A push whose cache key inputs
+          # changed runs tier `all` so that the pr-tier legs save too (see
+          # classify-diff.ps1's CacheInputs).
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # Clippy on EVERY build+test leg: the ubuntu-only lint job never clips
@@ -133,7 +164,7 @@ jobs:
   # file, so v-release.yml can never silently fall out of sync with the dist config.
   release-yaml:
     name: release workflow in sync (dist generate --check)
-    if: inputs.dist == 'true'
+    if: inputs.dist == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     env:
       # MUST equal `cargo-dist-version` in dist-workspace.toml — the version that
@@ -205,7 +236,7 @@ jobs:
   # sweep.yml; only the Windows-via-Docker fuzz runner stays local.
   lint:
     name: lint (clippy, fmt, doc, deps, semver)
-    if: inputs.core == 'true'
+    if: inputs.core == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -290,7 +321,7 @@ jobs:
   # the contributor's local gate enforces the branch floors on their own platform.
   coverage:
     name: coverage (100% lines/regions/functions)
-    if: inputs.core == 'true'
+    if: inputs.core == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -352,12 +383,12 @@ jobs:
   # resolved tree's effective floor invisibly, so dependency changes prove
   # the floor on the pull-request path. A source edit that uses an API newer
   # than the floor builds green on the pinned stable and is caught by the
-  # daily sweep instead, which fires every area — at most a day of staleness,
-  # traded for removing one of the two ~10 min jobs that paced whole
-  # pull-request runs.
+  # sweep instead, which fires every area every 6 days — at most 6 days of
+  # staleness, traded for removing one of the two ~10 min jobs that paced
+  # whole pull-request runs.
   msrv:
     name: msrv
-    if: inputs.deps == 'true'
+    if: inputs.deps == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -378,38 +409,21 @@ jobs:
   # so this exercises the actual RELEASE/static artifact (not the debug test binary)
   # on hardware we don't own — Linux builds the static musl target it ships.
   # Deliberately NOT `needs:`-chained behind test/lint/coverage: such a chain is
-  # pure scheduling — ci-ok requires e2e green either way, so running it in
-  # parallel costs nothing but wall-clock. (Running the binary in TOTAL
-  # isolation — FROM scratch, zero runtime deps — is the separate `isolation`
-  # job below; docker.yml ships that same scratch image on release.)
+  # pure scheduling, and running it in parallel costs nothing but wall-clock.
+  # (Running the binary in TOTAL isolation — FROM scratch, zero runtime deps —
+  # is the separate `isolation` job below; docker.yml ships that same scratch
+  # image on release.)
   #
-  # The matrix is keyed on the event, mirroring the build + test shrink: pull
-  # requests skip the two aarch64 Linux/Windows legs (the windows-11-arm legs
-  # were the whole run's pacing jobs), whose verdicts come from master pushes
-  # and the daily sweep; a called workflow sees the caller's original event,
-  # so the sweep's schedule/dispatch runs and master pushes keep all six.
-  # Shrinking by expression rather than a job-level `if:` keeps each
-  # remaining leg reporting normally — a skipped matrix job would report
-  # once, unexpanded.
+  # The legs arrive as `e2e-os`: a pull request installs and scans on the two
+  # x64 legs, master on the other four after the merge.
   e2e:
     name: real-world install + scan (${{ matrix.os }})
-    if: inputs.core == 'true'
+    if: inputs.core == 'true' && inputs.e2e-os != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJson(github.event_name == 'pull_request'
-          && '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-musl"},
-               {"os":"windows-2025","target":""},
-               {"os":"macos-15-intel","target":""},
-               {"os":"macos-15","target":""}]'
-          || '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-musl"},
-               {"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-musl"},
-               {"os":"windows-2025","target":""},
-               {"os":"windows-11-arm","target":""},
-               {"os":"macos-15-intel","target":""},
-               {"os":"macos-15","target":""}]') }}
+        os: ${{ fromJson(inputs.e2e-os) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -421,14 +435,24 @@ jobs:
 
       # "Install" the way a user would: build from source and drop the binary in a
       # bin dir — exactly what `cargo install bdinfo-rs` does off crates.io. On Linux
-      # we target static musl so it matches the shipped artifact byte-for-byte.
+      # we target static musl so it matches the shipped artifact byte-for-byte; the
+      # musl triple follows the runner's own arch, since the matrix carries runner
+      # labels only.
       - name: Install bdinfo-rs from source
         shell: bash
         run: |
           set -euo pipefail
-          if [ -n "${{ matrix.target }}" ]; then
-            rustup target add "${{ matrix.target }}"
-            cargo install --path crates/bdinfo-rs --locked --root "$RUNNER_TEMP/inst" --target "${{ matrix.target }}"
+          target=""
+          if [ "$RUNNER_OS" = Linux ]; then
+            case "$RUNNER_ARCH" in
+              X64) target=x86_64-unknown-linux-musl ;;
+              ARM64) target=aarch64-unknown-linux-musl ;;
+              *) echo "no shipped musl target for $RUNNER_ARCH"; exit 1 ;;
+            esac
+          fi
+          if [ -n "$target" ]; then
+            rustup target add "$target"
+            cargo install --path crates/bdinfo-rs --locked --root "$RUNNER_TEMP/inst" --target "$target"
           else
             cargo install --path crates/bdinfo-rs --locked --root "$RUNNER_TEMP/inst"
           fi
@@ -462,16 +486,17 @@ jobs:
   # could not even start in scratch, so green = the zero-deps guarantee, functional.
   # Linux x86_64 + aarch64 (the two static-musl targets we ship; Windows/macOS have
   # no empty-container equivalent). docker.yml ships this same image on release.
+  # The targets arrive as `isolation-targets`: a pull request scans the x86_64
+  # binary, master the aarch64 one after the merge. Each target runs on the
+  # runner of its own arch, since the scan executes the binary natively.
   isolation:
     name: zero-deps scan FROM scratch (${{ matrix.target }})
-    if: inputs.core == 'true'
-    runs-on: ${{ matrix.os }}
+    if: inputs.core == 'true' && inputs.isolation-targets != '[]'
+    runs-on: ${{ startsWith(matrix.target, 'aarch64-') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-latest, target: x86_64-unknown-linux-musl}
-          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
+        target: ${{ fromJson(inputs.isolation-targets) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -520,7 +545,7 @@ jobs:
   # name predates the split.
   deny:
     name: cargo deny check
-    if: inputs.deps == 'true'
+    if: inputs.deps == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -543,7 +568,7 @@ jobs:
   # audit.yml, which keeps the daily advisory cron.)
   vet:
     name: cargo vet
-    if: inputs.deps == 'true'
+    if: inputs.deps == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -598,7 +623,7 @@ jobs:
   # would only halve each set (D6).
   replay:
     name: corpus replay (regression gate, ${{ matrix.arch }})
-    if: inputs.fuzz == 'true'
+    if: inputs.fuzz == 'true' && inputs.tier != 'post'
     # x64: FUZZ_TARGET below pins the libFuzzer binary to an x86 triple, which an
     # arm64 host can execute neither at 64 nor at 32 bits.
     runs-on: ubuntu-latest
@@ -728,7 +753,7 @@ jobs:
   # deliberately-not-required to gating, which its determinism supports.)
   pkg:
     name: build + install .deb/.rpm (x64 + arm64)
-    if: inputs.pkg == 'true'
+    if: inputs.pkg == 'true' && inputs.tier != 'post'
     # x64: the install-verify step below RUNS the packaged x86_64 stand-in binary
     # natively, which an arm64 host cannot do.
     runs-on: ubuntu-latest

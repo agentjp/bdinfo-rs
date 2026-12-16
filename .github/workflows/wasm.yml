@@ -14,18 +14,21 @@ name: wasm
 # of the two areas passed through as inputs, and each job below keys on its
 # own input: `wasm` (a crate-dir change, or a core change via the encoded
 # path-dep edge — root-Cargo.lock-only bumps excluded) runs the gate job, and
-# `deps` runs the msrv job. The daily sweep re-runs everything ungated
-# through the same orchestrator (its plan fires every area). Trigger/concurrency policy is the
-# caller's; the gate still deliberately NEVER runs on tags, so its build
-# caches are never a publishing-time cache-poisoning vector (the tag-driven
-# npm publish lives beside publish-crates.yml in publish-npm.yml). The
-# full-crate mutants sweep lives in sweep.yml (daily when the crate tree
-# changed since the last green sweep, plus release tags — the authoritative
-# 0-missed checkpoints); the PR path gets the advisory in-diff mutants job in
-# ci.yml (`wasm mutation testing (PR diff)`) instead. Inside the
-# reusable this gate renders as `wasm / wasm gate (build + size + parity)`;
-# it gates merges through the caller job and ci-ok, not by its own name —
-# branch protection requires `ci-ok` alone among the CI jobs.
+# `deps` runs the msrv job. Both jobs are `pr`-tier (ci.yml's header carries
+# the tiers): each tests the `tier` input on top of its area and skips on a
+# `post` run, whose tree already passed them on the pull request. The sweep
+# re-runs everything ungated every 6 days through the same orchestrator (its
+# plan fires every area). Trigger/concurrency policy is the caller's; the
+# gate still deliberately NEVER runs on tags, so its build caches are never a
+# publishing-time cache-poisoning vector (the tag-driven npm publish lives
+# beside publish-crates.yml in publish-npm.yml). The full-crate mutants sweep
+# lives in sweep.yml (every 6 days when the crate tree changed since the last
+# green sweep, plus release tags — the authoritative 0-missed checkpoints);
+# the PR path gets the advisory in-diff mutants job in ci.yml
+# (`wasm mutation testing (PR diff)`) instead. Inside the reusable this gate
+# renders as `wasm / wasm gate (build + size + parity)`; it gates merges
+# through the caller job and ci-ok, not by its own name — branch protection
+# requires `ci-ok` alone among the CI jobs.
 
 on:
   workflow_call:
@@ -36,6 +39,10 @@ on:
         type: string
       deps:
         description: The dependency graph or the audit policy changed.
+        required: true
+        type: string
+      tier:
+        description: The run's tier — pr, post or all (see ci.yml's header).
         required: true
         type: string
 
@@ -53,7 +60,7 @@ env:
 jobs:
   gate:
     name: wasm gate (build + size + parity)
-    if: inputs.wasm == 'true'
+    if: inputs.wasm == 'true' && inputs.tier != 'post'
     # x64: two steps below need Google Chrome and chromedriver, and the arm64
     # Ubuntu runner image ships neither (its browser set is Firefox +
     # geckodriver; CHROMEWEBDRIVER is empty there). `msrv` below stays beside
@@ -92,8 +99,10 @@ jobs:
         with:
           workspaces: crates/bdinfo-rs-wasm
           # Cache write-discipline (wgpu): PR-branch saves are invisible to
-          # every other PR, so only master runs (pushes + the daily sweep)
-          # save; PRs restore the master-seeded cache.
+          # every other PR, so only master runs save; PRs restore the
+          # master-seeded cache. This `pr`-tier job runs on master in tier
+          # `all` only, which a push that changes a cache key input always
+          # gets (see ci.yml's header).
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # The installed wasm-bindgen-cli MUST equal the wasm-bindgen version
@@ -140,11 +149,12 @@ jobs:
       # the root audit, which `exclude`s this independent workspace). Uses the
       # crate-local crates/bdinfo-rs-wasm/deny.toml, which mirrors the root
       # allowlist + posture; cargo-deny discovers it from the target manifest's
-      # workspace root. Run from the crate directory, where the `dn` alias lives
-      # (.cargo/config.toml).
-      - name: cargo-deny (wasm dep audit — advisories / licenses / bans / sources)
+      # workspace root, so it runs from the crate directory. The deterministic
+      # checks only — the same split, and the same reason, as gui.yml's checks
+      # job: advisories for this tree are audit.yml's daily job.
+      - name: cargo-deny (wasm dep audit — bans / licenses / sources)
         working-directory: crates/bdinfo-rs-wasm
-        run: cargo dn
+        run: cargo deny check bans licenses sources
 
       - name: Clippy (wasm32, calibrated, -D warnings)
         working-directory: crates/bdinfo-rs-wasm
@@ -258,10 +268,10 @@ jobs:
   # pass unnoticed. `msrv` in core.yml and `gui msrv` in gui.yml hold the same
   # bar for the other two shipping surfaces.
   # Keyed on `deps` like `msrv` in core.yml, which carries the rationale; the
-  # daily sweep fires every area and so still runs this daily.
+  # sweep fires every area and so still runs this every 6 days.
   msrv:
     name: wasm msrv
-    if: inputs.deps == 'true'
+    if: inputs.deps == 'true' && inputs.tier != 'post'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

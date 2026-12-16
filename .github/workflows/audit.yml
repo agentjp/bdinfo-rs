@@ -11,11 +11,13 @@ name: audit
 # with its own Cargo.lock, invisible to the root check).
 #
 # The DETERMINISTIC half (bans — incl. the no-C-dependencies guard behind the
-# static binary — licenses, sources) plus cargo-vet lives in core.yml as
-# plan-gated jobs on the `deps` area: those are pure functions of the
-# committed manifests/lockfile, so a red there is always caused by the change
-# under test; sweep.yml re-verifies them ungated. dependency-review still
-# catches advisories a PR's own dependency changes would introduce.
+# static binary — licenses, sources) runs on pull requests: for the root
+# workspace in core.yml, beside cargo-vet, as plan-gated jobs on the `deps`
+# area, and for the GUI and wasm trees inside gui.yml's checks job and
+# wasm.yml's gate job. Those are pure functions of the committed
+# manifests/lockfiles, so a red there is always caused by the change under
+# test; sweep.yml re-verifies them ungated. dependency-review still catches
+# advisories a PR's own dependency changes would introduce.
 #
 # `watchdog` watches sweep.yml from outside it. It lives here, not in a
 # workflow of its own, because a daily check then costs no extra run.
@@ -54,15 +56,16 @@ jobs:
 
       # The GUI crate's OWN dependency tree (iced / wgpu / winit — an excluded
       # independent workspace, invisible to the root check above), against the
-      # crate-local crates/bdinfo-rs-gui/deny.toml. Duplicates gui.yml's
-      # per-run step ON PURPOSE: this daily cron is what surfaces a RUSTSEC
-      # advisory published between pushes.
+      # crate-local crates/bdinfo-rs-gui/deny.toml. gui.yml's deny step checks
+      # only bans, licences and sources, so this step is what surfaces an
+      # advisory published against this tree.
       - name: Audit advisories (GUI crate's dependency tree)
         run: cargo deny --manifest-path crates/bdinfo-rs-gui/Cargo.toml check advisories
 
       # The wasm crate's OWN dependency tree (wasm-bindgen / js-sys / web-sys,
       # compiled into the shipped `.wasm`), against the crate-local
-      # crates/bdinfo-rs-wasm/deny.toml.
+      # crates/bdinfo-rs-wasm/deny.toml. As for the GUI tree, wasm.yml's deny
+      # step leaves advisories to this one.
       - name: Audit advisories (wasm crate's dependency tree)
         run: cargo deny --manifest-path crates/bdinfo-rs-wasm/Cargo.toml check advisories
 

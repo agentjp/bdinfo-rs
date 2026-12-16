@@ -8,14 +8,25 @@ name: gui
 # path-dep edge — root-Cargo.lock-only bumps excluded — or an edit to this
 # file / the .github/scripts/gui-*.ps1 helpers, since a gate's implementation
 # files re-fire the gate) runs build + test and the checks job. `full` (the
-# classifier's gui-full area: a gui-path or toolchain change, never the core
-# edge alone) adds the drive, packaging and mosaic jobs — the expensive
+# classifier's gui-full area: a gui-path, toolchain or pin change, never the
+# core edge alone) adds the drive, packaging and mosaic jobs — the expensive
 # real-window legs a core-only edit cannot redden beyond what build + test
-# already proves. `deps` runs the msrv job. The daily sweep re-runs
-# everything ungated through the same orchestrator (its plan fires every
-# area), so the jobs a pull request skips still run daily. This file carries
-# no triggers or concurrency of its own — both are the caller's — so it can
-# never fire on its own and never needs a paths filter.
+# already proves. `deps` runs the msrv job. This file carries no triggers or
+# concurrency of its own — both are the caller's — so it can never fire on
+# its own and never needs a paths filter.
+#
+# TIERS (ci.yml's header carries the scheme; classify-diff.ps1 decides it). A
+# pull request runs every job below whose input area fired. The three
+# multi-platform matrices split across the tiers: build + test runs its
+# ubuntu-latest and windows-2025 legs on the pull request and its aarch64
+# and macOS legs on master after the merge, the drive likewise (its
+# ubuntu-24.04-arm, windows-11-arm and macos-15 legs after the merge), and
+# the packaging smoke runs Linux and Windows on the pull request and macOS
+# after the merge. Between 2026-08-16 and 2026-11-18 no defect CI caught was
+# specific to one platform. Those three take their legs as JSON inputs
+# (`test-os`, `drive-os`, `package-os`) that classify-diff.ps1 has already
+# filtered by area and tier; the checks and msrv jobs run whole on the pull
+# request and test `tier != 'post'`. The sweep runs both tiers every 6 days.
 #
 # Tier A — the crate's LIBRARY (flow / model / selection / panes / progress /
 # paths / clipboard / columns / settings / theme / icon / winres / scan) — is held to the
@@ -27,23 +38,26 @@ name: gui
 # headless launch smoke, and the real-window drive walks below.
 #
 # The full-crate mutation bar is NOT enforced here: it lives in sweep.yml,
-# sharded, running daily — only when the crate tree changed since the last
-# green sweep — and on release tags, the authoritative 0-missed checkpoints. The PR path gets the
-# advisory in-diff mutants job in ci.yml (`gui mutation testing (PR diff)`)
-# instead.
+# sharded, running every 6 days — only when the crate tree changed since the
+# last green sweep — and on release tags, the authoritative 0-missed
+# checkpoints. The PR path gets the advisory in-diff mutants job in ci.yml
+# (`gui mutation testing (PR diff)`) instead.
 #
 # Job shape — the repo's standing pattern (same reasoning as the core/CLI in
 # core.yml): arch bugs live in build + test, which runs on all six shipped
-# arches; coverage measures test quality of platform-independent logic, so
-# once (ubuntu) is the signal. The snapshot-hash ties are a hard per-arch
-# gate: the first 6-arch runs proved tiny-skia renders byte-identically per OS
-# family, pinned in snapshots/{windows,unix}/. The text-report goldens stay
-# HARD everywhere — byte-exactness lives on the report, not the pixels.
+# arches across the two tiers; coverage measures test quality of
+# platform-independent logic, so once (ubuntu) is the signal. The
+# snapshot-hash ties are a hard per-arch gate: the first 6-arch runs proved
+# tiny-skia renders byte-identically per OS family, pinned in
+# snapshots/{windows,unix}/. The text-report goldens stay HARD everywhere —
+# byte-exactness lives on the report, not the pixels.
 #
 # Check contexts: these jobs render as `gui / gui build + test (…)` etc. and
-# none of them is individually required; they gate merges through ci.yml's
-# `ci-ok` fan-in (a red here reddens ci-ok), which is the single required
-# context. Renaming a job here is therefore safe for branch protection.
+# none of them is individually required; on a pull request they gate merges
+# through ci.yml's `ci-ok` fan-in (a red here reddens ci-ok), which is the
+# single required context, and on a master push a red leg files ci.yml's
+# rolling master issue. Renaming a job here is therefore safe for branch
+# protection.
 
 on:
   workflow_call:
@@ -54,12 +68,37 @@ on:
         type: string
       full:
         description: >-
-          The classifier's gui-full area — a gui-path or toolchain change, so
-          the drive, packaging and mosaic jobs run too.
+          The classifier's gui-full area — a gui-path, toolchain or pin
+          change, so the drive, packaging and mosaic jobs run too.
         required: true
         type: string
       deps:
         description: The dependency graph or the audit policy changed.
+        required: true
+        type: string
+      tier:
+        description: The run's tier — pr, post or all (see ci.yml's header).
+        required: true
+        type: string
+      test-os:
+        description: >-
+          The build + test matrix as a JSON array of runner labels: for
+          `gui`, ubuntu-latest and windows-2025 in the pr tier, the aarch64
+          and macOS runners in the post tier, all six in tier all.
+        required: true
+        type: string
+      package-os:
+        description: >-
+          The packaging-smoke matrix as a JSON array of runner labels: for
+          `full`, ubuntu-latest and windows-2025 in the pr tier, macos-15 in
+          the post tier, all three in tier all.
+        required: true
+        type: string
+      drive-os:
+        description: >-
+          The drive matrix as a JSON array of runner labels: for `full`,
+          ubuntu-latest and windows-2025 in the pr tier, ubuntu-24.04-arm,
+          windows-11-arm and macos-15 in the post tier, all five in tier all.
         required: true
         type: string
 
@@ -89,21 +128,17 @@ jobs:
   # timeout-minutes caps a launch that never exits (the smoke steps open real
   # windows) at well above the ~9 min this job's slowest arch takes; without it
   # a hung window would burn the 6-hour default.
+  # The legs arrive as `test-os`, which carries the tier: a pull request runs
+  # the two x64 legs, master the other four after the merge.
   test:
     name: gui build + test (${{ matrix.os }})
-    if: inputs.gui == 'true'
+    if: inputs.gui == 'true' && inputs.test-os != '[]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
-          - windows-2025
-          - windows-11-arm
-          - macos-15-intel
-          - macos-15
+        os: ${{ fromJson(inputs.test-os) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,8 +158,13 @@ jobs:
           # would build cold until the next master push re-seeded it.
           shared-key: gui-build
           # Cache write-discipline (wgpu): PR-branch saves are invisible to
-          # every other PR, so only master runs (pushes + the daily sweep)
-          # save; PRs restore the master-seeded cache.
+          # every other PR, so only master runs (pushes + the sweep) save; PRs
+          # restore the master-seeded cache. A `post` push runs only this
+          # job's aarch64 and macOS legs, so a pull request's x64 legs here,
+          # in the drive and in the packaging smoke restore what the last
+          # tier-`all` master run saved. Their key cannot move without such a
+          # run: a push that changes a key input runs tier `all`
+          # (classify-diff.ps1's CacheInputs).
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # `fallback: none` on every install-action step here: install only from the
@@ -179,10 +219,11 @@ jobs:
           }
           if ($p.ExitCode -ne 0) { throw "--version exited $($p.ExitCode)" }
 
-      # Every PR run yields downloadable per-arch release binaries — including
-      # the arches this project has no hardware for — so any increment can be
-      # hand-tested on real machines without any release machinery. Short
-      # retention: these are throwaway smoke builds, not distribution.
+      # Every leg uploads its release binary — a pull request's two x64 legs,
+      # and on master after the merge the aarch64 and macOS legs this project
+      # has no hardware for — so any increment can be hand-tested on real
+      # machines without any release machinery. Short retention: these are
+      # throwaway smoke builds, not distribution.
       - name: Upload the release binary (short-retention artifact)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -307,11 +348,12 @@ jobs:
   # moved to sweep.yml + the release-tag leg; see the header.)
   checks:
     name: gui checks (lint + coverage + deny)
-    if: inputs.gui == 'true'
+    if: inputs.gui == 'true' && inputs.tier != 'post'
     # One Linux runner, arch-invariant verdict — arm64 (rationale in core.yml).
     # The snapshot ties this job's coverage step runs are pinned per OS FAMILY
     # and hold across arches within one, which is what `gui build + test`
-    # asserts on its ubuntu-latest and ubuntu-24.04-arm legs.
+    # asserts on its ubuntu-latest leg and, after the merge, its
+    # ubuntu-24.04-arm leg.
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -357,11 +399,18 @@ jobs:
       # crate-local crates/bdinfo-rs-gui/deny.toml; deliberately deny-only — no
       # cargo-vet for this leaf (the wasm precedent). Run from the crate
       # directory: cargo-deny discovers deny.toml from the target manifest's
-      # workspace root, and the `dn` alias lives in that directory's
-      # .cargo/config.toml.
-      - name: cargo-deny (gui dep audit — advisories / licenses / bans / sources)
+      # workspace root.
+      #
+      # The deterministic checks only, as core.yml's deny job runs them for the
+      # root tree: bans, licences and sources are functions of the committed
+      # manifests and lockfile, so a red here is caused by the change under
+      # test. Advisories float with the RustSec database and are checked for
+      # this tree by audit.yml's daily job; checked here, one disclosure kept
+      # every unrelated GUI pull request red until the lockfile moved. The
+      # crate's `dn` alias still runs the full `cargo deny check` locally.
+      - name: cargo-deny (gui dep audit — bans / licenses / sources)
         working-directory: crates/bdinfo-rs-gui
-        run: cargo dn
+        run: cargo deny check bans licenses sources
 
       - name: Doc (warnings = errors)
         working-directory: crates/bdinfo-rs-gui
@@ -397,10 +446,10 @@ jobs:
   # the build-only posture live in .github/actions/msrv-check. Build-only costs
   # nothing here in particular: iced_test may float its own MSRV.
   # Keyed on `deps` like `msrv` in core.yml, which carries the rationale; the
-  # daily sweep fires every area and so still runs this daily.
+  # sweep fires every area and so still runs this every 6 days.
   msrv:
     name: gui msrv
-    if: inputs.deps == 'true'
+    if: inputs.deps == 'true' && inputs.tier != 'post'
     # One Linux runner, arch-invariant verdict — arm64 (rationale in core.yml).
     runs-on: ubuntu-24.04-arm
     steps:
@@ -425,29 +474,39 @@ jobs:
   # pattern core.yml's pkg job uses for the CLI's .deb/.rpm. One leg per OS
   # family: the packaging logic is arch-independent (the release lane's
   # native arm legs run the identical scripts; its check script asserts the
-  # arm64 MSI's platform tag there).
+  # arm64 MSI's platform tag there). The legs arrive as `package-os`: a pull
+  # request packages for Linux and Windows, master for macOS after the merge.
   package:
     name: gui packaging smoke (${{ matrix.os }})
-    if: inputs.full == 'true'
+    if: inputs.full == 'true' && inputs.package-os != '[]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            kind: linux
-            triple: x86_64-unknown-linux-gnu
-          - os: windows-2025
-            kind: windows
-            triple: x86_64-pc-windows-msvc
-          - os: macos-15
-            kind: macos
-            triple: aarch64-apple-darwin
+        os: ${{ fromJson(inputs.package-os) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Each runner's artifact family and the triple its release binary is
+      # built for. A runner missing here fails the leg: an unknown runner
+      # handed an empty kind would package nothing and could still pass.
+      - name: Name this leg's artifact family
+        id: leg
+        shell: pwsh
+        env:
+          OS: ${{ matrix.os }}
+        run: |
+          $kind, $triple = switch ($env:OS) {
+            'ubuntu-latest' { 'linux', 'x86_64-unknown-linux-gnu' }
+            'windows-2025' { 'windows', 'x86_64-pc-windows-msvc' }
+            'macos-15' { 'macos', 'aarch64-apple-darwin' }
+            default { throw "no packaging leg is defined for runner '$env:OS'" }
+          }
+          "kind=$kind" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "triple=$triple" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -478,9 +537,9 @@ jobs:
       # throwaway hand-testing builds rather than release assets.
       - uses: $/.github/actions/gui-package
         with:
-          kind: ${{ matrix.kind }}
+          kind: ${{ steps.leg.outputs.kind }}
           version: ${{ steps.version.outputs.version }}
-          triple: ${{ matrix.triple }}
+          triple: ${{ steps.leg.outputs.triple }}
           artifact-name: gui-packages-${{ matrix.os }}
 
   # The real-window DRIVE gates: the app driven end to end on a real desktop
@@ -505,21 +564,19 @@ jobs:
   # A hard gate on every leg that runs, like the launch smoke in build + test:
   # if a leg ever flakes for environment reasons, fix the harness (the
   # scripts already handle window polling and capture pre-authorization) or
-  # deliberately re-soften — never a silent retry loop. The matrix is keyed
-  # on the event: pull requests drive the two x64 legs (ubuntu-latest +
+  # deliberately re-soften — never a silent retry loop. The legs arrive as
+  # `drive-os`: pull requests drive the two x64 legs (ubuntu-latest +
   # windows-2025, the proven display recipes — xvfb + lavapipe, DX12 WARP),
-  # while the arm legs and macos-15 run on master pushes and the daily sweep,
-  # which re-runs this workflow ungated and files the rolling issue on a
-  # scheduled red — the ~9.5 min windows-11-arm leg paced every pull-request
-  # run before the shrink. Shrinking by expression rather than a job-level
-  # `if:` keeps each remaining leg reporting normally (a skipped matrix job
-  # reports once, unexpanded). Known macos-15 failure modes (residual risks,
-  # not reasons to soften): the paravirtual Metal path has no software
-  # fallback, and the injected walk carries the Sequoia screen-capture
-  # re-approval residual. macos-15-intel is absent because its hosted VMs
-  # expose no Metal at all. Every leg runs at a 1920x1080 desktop with shots
-  # cropped to the 880x960 window, so the galleries are comparable across
-  # OSes; a red leg here reddens the `gui` caller job and therefore ci-ok.
+  # and master drives the arm legs and macos-15 after the merge, where a red
+  # leg files ci.yml's rolling master issue — the ~9.5 min windows-11-arm leg
+  # paced every pull-request run before it left the pull request. Known
+  # macos-15 failure modes (residual risks, not reasons to soften): the
+  # paravirtual Metal path has no software fallback, and the injected walk
+  # carries the Sequoia screen-capture re-approval residual. macos-15-intel is
+  # absent because its hosted VMs expose no Metal at all. Every leg runs at a
+  # 1920x1080 desktop with shots cropped to the 880x960 window, so the
+  # galleries are comparable across OSes; a red leg on a pull request reddens
+  # the `gui` caller job and therefore ci-ok.
   #
   # Both walks share one job per arch because they need the byte-identical
   # debug binary: building it once and walking it twice removes a second
@@ -528,7 +585,7 @@ jobs:
   # hides it, and each walk keeps its own gallery directory and artifact.
   drive:
     name: gui drive (${{ matrix.os }})
-    if: inputs.full == 'true'
+    if: inputs.full == 'true' && inputs.drive-os != '[]'
     runs-on: ${{ matrix.os }}
     # Two walks plus the build, against per-arch p90s (2026-08-02, 20 runs per
     # leg): the slowest arch, windows-2025, spends ~200 s assisted + ~175 s
@@ -539,10 +596,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: >-
-          ${{ fromJson(github.event_name == 'pull_request'
-          && '["ubuntu-latest","windows-2025"]'
-          || '["ubuntu-latest","windows-2025","ubuntu-24.04-arm","windows-11-arm","macos-15"]') }}
+        os: ${{ fromJson(inputs.drive-os) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -667,20 +721,21 @@ jobs:
           if-no-files-found: warn
 
   # The run's showcase artifact: every drive leg's `00-listed` shot at NATIVE
-  # resolution in one labelled 2x5 image (assisted top row, inject bottom,
-  # matrix column order) — the rendered windows at a glance without opening
-  # each gallery artifact. Fan-in over the leg uploads; `!cancelled()` so a
-  # red leg still yields the partial evidence (a missing shot renders as a
-  # labelled dark tile — on pull requests the three demoted legs' tiles are
-  # dark by design; only zero shots fails, by which point the legs have
-  # already reddened the gate). Gated with `drive` on the same input: with no
+  # resolution in one labelled 2x5 image (assisted top row, inject bottom, in
+  # the column order gui-drive-mosaic.ps1 draws) — the rendered windows at a
+  # glance without opening each gallery artifact. Fan-in over the leg uploads;
+  # `!cancelled()` so a red leg still yields the partial evidence (a missing
+  # shot renders as a labelled dark tile — a pull request or a master push
+  # drives only its own tier's legs, so the other tier's tiles are dark by
+  # design; only zero shots fails, by which point the legs have already
+  # reddened the run). Gated with `drive` on the same two inputs: with no
   # drive legs there is nothing to compose, and zero shots would fail. A
   # WINDOWS runner because the composer is System.Drawing (GDI+) with the
   # true Segoe UI / Consolas faces.
   drive-mosaic:
     name: gui drive mosaic
     needs: [drive]
-    if: ${{ !cancelled() && inputs.full == 'true' }}
+    if: ${{ !cancelled() && inputs.full == 'true' && inputs.drive-os != '[]' }}
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
