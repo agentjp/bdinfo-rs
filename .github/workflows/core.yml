@@ -507,19 +507,25 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # Build the actual shipped artifact: the fully static musl release binary.
-      # Pure-Rust (no C deps), so the musl target needs no C toolchain.
+      # Pure-Rust (no C deps), so the musl target needs no C toolchain. The
+      # target reaches the shell through env, never by template expansion: it
+      # arrives as a workflow input.
       - name: Build the static musl binary
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          rustup target add ${{ matrix.target }}
-          cargo build --release --locked -p bdinfo-rs --target ${{ matrix.target }}
+          rustup target add "$TARGET"
+          cargo build --release --locked -p bdinfo-rs --target "$TARGET"
 
       - name: Scan the fixture disc FROM scratch
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/ctx"
           mkdir -p "$ctx/out"
-          install -D "target/${{ matrix.target }}/release/bdinfo-rs" "$ctx/bdinfo-rs"
+          install -D "target/$TARGET/release/bdinfo-rs" "$ctx/bdinfo-rs"
           printf 'FROM scratch\nCOPY bdinfo-rs /bdinfo-rs\nENTRYPOINT ["/bdinfo-rs"]\n' > "$ctx/Dockerfile"
           docker build -t bdinfo-scratch "$ctx"
           fix="$PWD/crates/bdinfo-rs/tests/fixtures"
