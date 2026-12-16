@@ -2,7 +2,7 @@
 # `open-pull-requests-limit: 0`, which GitHub documents as the switch that
 # stops an entry opening version-update PRs while leaving its security updates
 # running, so Dependabot opens no routine bump PR at all. The six entries are
-# to be regrouped into one combined weekly PR; until then the `schedule` and
+# to be regrouped into one combined daily PR; until then the `schedule` and
 # `groups` blocks below are inert. Security advisories are not throttled by
 # this: Dependabot security updates (enabled repo-side) and the audit.yml
 # workflow still react to RustSec / GitHub advisories.
