@@ -72,16 +72,6 @@ allow-wildcard-paths = true
 skip = [
     { crate = "syn@2.0.119", reason = "compile-time-only dup vs syn 3 (thiserror-impl); clap_derive/zerocopy-derive still on syn 2" },
 ]
-# Known dev-only duplicate: tempfile pulls getrandom 0.4 while proptest's
-# rand_core 0.9 still depends on getrandom 0.3, so the tree carries both. getrandom
-# 0.4 also drags in second copies of its target-gated wasm/UEFI backends (r-efi,
-# wit-bindgen) that no real build links. skip-tree on the 0.4 subtree drops all
-# three from duplicate counting in one entry; it stays version-pinned so a
-# getrandom bump unmatches it and forces a recheck. Remove once the rand stack
-# moves to getrandom 0.4.
-skip-tree = [
-    { crate = "getrandom@0.4.3", reason = "dev-only dup vs getrandom 0.3 (proptest's rand_core); its 0.4 subtree (r-efi) is target-gated and never linked" },
-]
 # Single-static-binary guard (defense-in-depth with compliance.ps1's no-c-deps
 # step): ban the C build/discovery tooling. Their presence means a crate compiles
 # or links external C, which breaks the static binary. Pure-Rust OS-ABI `-sys`
