@@ -23,3 +23,8 @@ https://www\.npmjs\.com/package/@bdinfo-rs/wasm
 # 2026-11-01..09 while answering 200 from outside them -- a runner-side block,
 # not a dead link, so it is excluded rather than left to fail unrelated runs.
 ^https://ffmpeg\.org/
+
+# peach.blender.org timed out from GitHub-hosted runners on both attempts of the
+# 2026-12-15 sweep (lychee TIMEOUT, no error status), the same runner-side
+# pattern as ffmpeg.org above.
+^https://peach\.blender\.org/

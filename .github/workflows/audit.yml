@@ -6,9 +6,9 @@ name: audit
 # of the wgpu-style cargo-deny split: RustSec advisories (vulns / unsound /
 # unmaintained / yanked) float with the advisory database, so a CVE disclosed
 # between pushes must surface on a schedule, not ride an unrelated PR. It
-# checks all three independent dependency trees: the root workspace, the GUI
-# crate and the wasm crate (each an `exclude`d workspace with its own
-# Cargo.lock, invisible to the root check).
+# checks all four independent dependency trees: the root workspace, the GUI
+# crate, the wasm crate and the fuzz workspace (each an `exclude`d workspace
+# with its own Cargo.lock, invisible to the root check).
 #
 # The DETERMINISTIC half (bans — incl. the no-C-dependencies guard behind the
 # static binary — licenses, sources) plus cargo-vet lives in core.yml as
@@ -65,6 +65,14 @@ jobs:
       # crates/bdinfo-rs-wasm/deny.toml.
       - name: Audit advisories (wasm crate's dependency tree)
         run: cargo deny --manifest-path crates/bdinfo-rs-wasm/Cargo.toml check advisories
+
+      # The fuzz workspace's OWN dependency tree (libfuzzer-sys and its
+      # dependencies). Nothing in it ships, but without this step an advisory
+      # or a yanked release there surfaces only when someone runs cargo deny in
+      # fuzz/ by hand. fuzz/ has no deny.toml of its own, so the check reads the
+      # root one.
+      - name: Audit advisories (fuzz workspace's dependency tree)
+        run: cargo deny --manifest-path fuzz/Cargo.toml check advisories
 
   # The sweep's rolling-issue job lives INSIDE the sweep run, which makes it
   # blind to the two ways a sweep can fail without producing one:
