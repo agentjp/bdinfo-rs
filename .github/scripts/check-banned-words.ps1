@@ -8,11 +8,17 @@
 # `stripRegex` backstop in .convco.
 #
 # Usage:
-#   pwsh check-banned-words.ps1 -Text "<text>" [-Label "commit message"]
 #   "<text>" | pwsh check-banned-words.ps1 -Label "PR body"
+#   pwsh check-banned-words.ps1 -Text "<text>" [-Label "commit message"]
 #   pwsh check-banned-words.ps1 -SelfTest      # run the built-in regex tests
 #   pwsh check-banned-words.ps1 -ShowPattern   # print the compiled regex
 # Exit code: 0 = clean, 1 = a banned token was found (or a self-test failed).
+#
+# Scan untrusted text (commit messages, PR titles and bodies) through stdin, never
+# through -Text in a `pwsh -File` call: there each argument that starts with "-"
+# is bound as a parameter name, so a body opening with "- item" fails with a
+# missing-argument error, and one opening with "-SelfTest" runs the self-test and
+# exits 0 without scanning anything.
 
 [CmdletBinding()]
 param(

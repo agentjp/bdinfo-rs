@@ -108,19 +108,21 @@ jobs:
         run: |
           # Invoke the checker as a CHILD process (pwsh -File): the script calls
           # `exit`, which would otherwise terminate this whole step in-process.
+          # Each text goes in on stdin, never through -Text: the script header
+          # says why.
           $script = './.github/scripts/check-banned-words.ps1'
           $bad = $false
           foreach ($sha in @(git log --format=%H "$env:BASE_SHA..$env:HEAD_SHA")) {
             $msg = (git log -1 --format=%B $sha | Out-String)
-            pwsh -NoProfile -File $script -Text $msg -Label "commit $($sha.Substring(0, 8))"
+            $msg | pwsh -NoProfile -File $script -Label "commit $($sha.Substring(0, 8))"
             if ($LASTEXITCODE -ne 0) { $bad = $true }
           }
-          pwsh -NoProfile -File $script -Text "$env:PR_TITLE" -Label 'PR title'
+          $env:PR_TITLE | pwsh -NoProfile -File $script -Label 'PR title'
           if ($LASTEXITCODE -ne 0) { $bad = $true }
           if ($env:PR_AUTHOR -eq 'dependabot[bot]') {
             Write-Host 'PR body not scanned: Dependabot PR (quoted upstream text).'
           } else {
-            pwsh -NoProfile -File $script -Text "$env:PR_BODY" -Label 'PR body'
+            "$env:PR_BODY" | pwsh -NoProfile -File $script -Label 'PR body'
             if ($LASTEXITCODE -ne 0) { $bad = $true }
           }
           if ($bad) { exit 1 }
