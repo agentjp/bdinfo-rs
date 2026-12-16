@@ -1,9 +1,10 @@
-# Dependabot — grouped + daily: updates arrive as ONE grouped cargo PR and ONE
-# grouped GitHub-Actions PR per day, and only when a member actually has an
-# update (a grouped PR is opened solely when there is something to bump), so a
-# quiet day is silent. Security advisories are NOT throttled by this cadence:
-# Dependabot security updates (enabled repo-side) and the audit.yml workflow
-# react to RustSec / GitHub advisories immediately.
+# Dependabot — grouped + daily: each of the six entries below opens at most ONE
+# grouped pull request per day (four cargo workspaces, the npm tree, the GitHub
+# Actions pins), and only when a member actually has an update (a grouped PR is
+# opened solely when there is something to bump), so a quiet day is silent.
+# Security advisories are NOT throttled by this cadence: Dependabot security
+# updates (enabled repo-side) and the audit.yml workflow react to RustSec /
+# GitHub advisories immediately.
 #
 # There is deliberately no `docker` ecosystem: the Dockerfile is `FROM scratch`
 # (it ships the prebuilt release binary, no base image), so there is no image
