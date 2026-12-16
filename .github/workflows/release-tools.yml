@@ -1,0 +1,136 @@
+name: release tools
+
+# Runs the pinned release-only tools on a pull request, with no secret and no
+# environment, so a pin bump that breaks a publishing lane fails before it
+# merges instead of at the next release. The publishing lanes run on tags and
+# dispatches only, and they are the only other jobs that install komac,
+# cloudsmith-cli, the npm pin or wrangler; a komac bump that changed what
+# `update --dry-run` writes broke the GUI winget leg at release time (#625).
+#
+# A workflow_call REUSABLE with one input, the classifier's `release-tools`
+# area: .github/pins.env, the pins action, .github/scripts/_common.ps1, the
+# publish-*.ps1 and cloudsmith-push.ps1 scripts, and this file
+# (.github/scripts/classify-diff.ps1 owns the rule). Both jobs are single-leg
+# and take no tier. Their checks render as `release-tools / …` and gate merges
+# through ci.yml's `ci-ok`.
+#
+# The jobs use the default read-only token and nothing else, so they run the
+# same on a Dependabot or fork pull request as on any other.
+
+on:
+  workflow_call:
+    inputs:
+      release-tools:
+        description: >-
+          A tool pin, the pin reader, or a publishing script changed — the
+          classifier's release-tools area.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # gui-publish.yml's winget prepare leg, run as that lane runs it: the
+  # pinned komac renders the manifests for the newest GUI release with
+  # `komac update --exit --output` and the script holds them to its
+  # assertions. Prepare mode submits nothing. The komac install step comes
+  # first because the script skips komac entirely while the package is
+  # absent from microsoft/winget-pkgs (its first-submission state); this
+  # step still proves the pinned release downloads and runs.
+  winget:
+    name: winget prepare (pinned komac)
+    if: inputs.release-tools == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - id: pins
+        uses: $/.github/actions/pins
+
+      # The pinned release binary over curl, as in winget-fork-sync.yml.
+      - name: Install komac
+        env:
+          KOMAC_VERSION: ${{ steps.pins.outputs.KOMAC }}
+        run: |
+          url="https://github.com/russellbanks/Komac/releases/download/v${KOMAC_VERSION}/komac-${KOMAC_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL "$url" -o komac.tar.gz
+          tar -xzf komac.tar.gz komac
+          sudo install -m755 komac /usr/local/bin/komac
+          komac --version
+
+      # gh release list orders by creation date, newest first.
+      - name: Find the newest GUI release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          tag=$(gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json tagName --jq '[.[] | select(.tagName | startswith("gui-v"))][0].tagName // ""')
+          test -n "$tag" || { echo "::error::no published gui-v* release"; exit 1; }
+          echo "newest GUI release: $tag"
+          echo "version=${tag#gui-v}" >> "$GITHUB_OUTPUT"
+
+      - name: Render the winget manifests (publish-gui-winget.ps1 -Mode prepare)
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KOMAC_VERSION: ${{ steps.pins.outputs.KOMAC }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: >-
+          .github/scripts/publish-gui-winget.ps1
+          -Version $env:VERSION -Mode prepare -Payload payload
+
+  # The remaining release-only pins, each installed the way its lane installs
+  # it and run once without credentials.
+  tools:
+    name: cloudsmith-cli, npm and wrangler at their pins
+    if: inputs.release-tools == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - id: pins
+        uses: $/.github/actions/pins
+
+      # As cloudsmith-push.ps1 installs it.
+      - name: cloudsmith-cli
+        env:
+          CLOUDSMITH_CLI_VERSION: ${{ steps.pins.outputs.CLOUDSMITH_CLI }}
+        run: |
+          pipx install "cloudsmith-cli==$CLOUDSMITH_CLI_VERSION"
+          cloudsmith --version
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.pins.outputs.NODE }}
+
+      # As publish-npm.yml installs it. The pin exists for `npm stage
+      # publish`, which a dry run exercises without a login: it packs a
+      # throwaway package and only warns that no credentials are configured
+      # (npm 12.2.2, 2026-12-16). An npm without the command fails here.
+      - name: npm
+        env:
+          NPM: ${{ steps.pins.outputs.NPM }}
+        run: |
+          npm install -g "npm@$NPM" # zizmor: ignore[adhoc-packages]
+          test "$(npm --version)" = "$NPM" || { echo "::error::npm --version is $(npm --version), the pin is $NPM"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/stage-rehearsal"
+          cd "$RUNNER_TEMP/stage-rehearsal"
+          printf '{"name":"bdinfo-rs-stage-rehearsal","version":"0.0.0"}\n' > package.json
+          npm stage publish --dry-run --access public
+
+      # As deploy-pages.yml invokes it.
+      - name: wrangler
+        env:
+          WRANGLER: ${{ steps.pins.outputs.WRANGLER }}
+        run: npx --yes "wrangler@$WRANGLER" --version
