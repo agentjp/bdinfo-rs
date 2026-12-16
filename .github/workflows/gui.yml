@@ -298,24 +298,53 @@ jobs:
       # write to `gui.conf` beside the executable and leave the per-user
       # location untouched (src/settings.rs owns the path choice and
       # unit-tests it; this asserts the built binary actually consults it).
-      # The marker-less smoke above already proved the other half — a
-      # successful listing persists the config to the per-user location —
-      # which the first assertion reads back before clearing it.
+      # Two launches, without and then with the marker, each proving where the
+      # config lands.
+      # Neither launch uses BDINFO_GUI_SMOKE_MS: the app writes its config
+      # only once the auto-open's listing succeeds, and that hook's exit does
+      # not save, so a launch ending on the hook leaves a config only when the
+      # listing beat the timer. Each launch instead runs until its config file
+      # appears and is then terminated; the step's timeout-minutes catches a
+      # launch that never writes one. A launch that exits first fails the
+      # step and prints its diagnostics log (`gui.log`, beside the config).
       - name: Portable-marker smoke (config lands beside the executable)
         if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 5
         working-directory: crates/bdinfo-rs-gui
         env:
           BDINFO_GUI_OPEN: ../bdinfo-rs/tests/fixtures/BigBuckBunny
-          BDINFO_GUI_SMOKE_MS: "8000"
         run: |
-          conf="${XDG_CONFIG_HOME:-$HOME/.config}/bdinfo-rs/gui.conf"
-          test -f "$conf" || { echo "the marker-less smoke left no per-user config at $conf"; exit 1; }
-          rm -rf "$(dirname "$conf")"
-          touch target/debug/bdinfo-rs-gui.portable
-          xvfb-run -a ./target/debug/bdinfo-rs-gui
-          test -f target/debug/gui.conf || { echo "portable mode wrote no gui.conf beside the executable"; exit 1; }
-          test ! -e "$conf" || { echo "portable mode still wrote the per-user config at $conf"; exit 1; }
-          rm -f target/debug/bdinfo-rs-gui.portable target/debug/gui.conf
+          cat > "$RUNNER_TEMP/portable-smoke.sh" <<'EOF'
+          set -euo pipefail
+          user_dir="${XDG_CONFIG_HOME:-$HOME/.config}/bdinfo-rs"
+          beside=target/debug
+          launch_until() {
+            ./target/debug/bdinfo-rs-gui &
+            pid=$!
+            while ! test -f "$1/gui.conf"; do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                status=0
+                wait "$pid" || status=$?
+                echo "the app exited (status $status) before it wrote $1/gui.conf; its log:"
+                cat "$1/gui.log" 2>/dev/null || echo "(no log at $1/gui.log)"
+                exit 1
+              fi
+              sleep 0.2
+            done
+            kill "$pid"
+            wait "$pid" || true
+            echo "config written: $1/gui.conf"
+          }
+          rm -rf "$user_dir" "$beside/gui.conf" "$beside/bdinfo-rs-gui.portable"
+          launch_until "$user_dir"
+          test ! -e "$beside/gui.conf" || { echo "the marker-less launch also wrote $beside/gui.conf"; exit 1; }
+          rm -rf "$user_dir"
+          touch "$beside/bdinfo-rs-gui.portable"
+          launch_until "$beside"
+          test ! -e "$user_dir/gui.conf" || { echo "portable mode still wrote the per-user config at $user_dir/gui.conf"; exit 1; }
+          rm -f "$beside/bdinfo-rs-gui.portable" "$beside/gui.conf" "$beside/gui.log" "$beside/gui.log.1"
+          EOF
+          xvfb-run -a bash "$RUNNER_TEMP/portable-smoke.sh"
 
       - name: Launch smoke (DX12 WARP)
         if: runner.os == 'Windows'
