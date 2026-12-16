@@ -72,10 +72,12 @@ jobs:
       # The fuzz workspace's OWN dependency tree (libfuzzer-sys and its
       # dependencies). Nothing in it ships, but without this step an advisory
       # or a yanked release there surfaces only when someone runs cargo deny in
-      # fuzz/ by hand. fuzz/ has no deny.toml of its own, so the check reads the
-      # root one.
+      # fuzz/ by hand. fuzz/ has no deny.toml of its own. The check reads the
+      # GUI crate's, because fuzz/ path-depends on bdinfo-rs-gui and so holds
+      # that whole tree: the GUI file's accepted advisories apply here
+      # unchanged, and the root and wasm files accept none.
       - name: Audit advisories (fuzz workspace's dependency tree)
-        run: cargo deny --manifest-path fuzz/Cargo.toml check advisories
+        run: cargo deny --manifest-path fuzz/Cargo.toml --config crates/bdinfo-rs-gui/deny.toml check advisories
 
   # The sweep's rolling-issue job lives INSIDE the sweep run, which makes it
   # blind to the two ways a sweep can fail without producing one:
