@@ -16,17 +16,14 @@ name: gui
 # its own and never needs a paths filter.
 #
 # TIERS (ci.yml's header carries the scheme; classify-diff.ps1 decides it). A
-# pull request runs every job below whose input area fired. The three
-# multi-platform matrices split across the tiers: build + test runs its
-# ubuntu-latest and windows-2025 legs on the pull request and its aarch64
-# and macOS legs on master after the merge, the drive likewise (its
-# ubuntu-24.04-arm, windows-11-arm and macos-15 legs after the merge), and
-# the packaging smoke runs Linux and Windows on the pull request and macOS
-# after the merge. Between 2026-08-16 and 2026-11-18 no defect CI caught was
-# specific to one platform. Those three take their legs as JSON inputs
-# (`test-os`, `drive-os`, `package-os`) that classify-diff.ps1 has already
-# filtered by area and tier; the checks and msrv jobs run whole on the pull
-# request and test `tier != 'post'`. The sweep runs both tiers every 6 days.
+# pull request runs every job below whose input area fired. The tier sets
+# only the legs of the three multi-platform matrices: tier `pr` runs build +
+# test, the drive and the packaging smoke on ubuntu-latest and windows-2025;
+# tier `all` — a pull request that changes a build input, the sweep, the
+# ci-full label — runs every leg. Between 2026-08-16 and 2026-11-18 no
+# defect CI caught was specific to one platform. Those three take their legs
+# as JSON inputs (`test-os`, `drive-os`, `package-os`) that classify-diff.ps1
+# has already filtered by area and tier.
 #
 # Tier A — the crate's LIBRARY (flow / model / selection / panes / progress /
 # paths / clipboard / columns / settings / theme / icon / winres / scan) — is held to the
@@ -45,7 +42,7 @@ name: gui
 #
 # Job shape — the repo's standing pattern (same reasoning as the core/CLI in
 # core.yml): arch bugs live in build + test, which runs on all six shipped
-# arches across the two tiers; coverage measures test quality of
+# arches in tier `all`; coverage measures test quality of
 # platform-independent logic, so once (ubuntu) is the signal. The
 # snapshot-hash ties are a hard per-arch gate: the first 6-arch runs proved
 # tiny-skia renders byte-identically per OS family, pinned in
@@ -76,29 +73,25 @@ on:
         description: The dependency graph or the audit policy changed.
         required: true
         type: string
-      tier:
-        description: The run's tier — pr, post or all (see ci.yml's header).
-        required: true
-        type: string
       test-os:
         description: >-
           The build + test matrix as a JSON array of runner labels: for
-          `gui`, ubuntu-latest and windows-2025 in the pr tier, the aarch64
-          and macOS runners in the post tier, all six in tier all.
+          `gui`, ubuntu-latest and windows-2025 in the pr tier, all six in
+          tier all.
         required: true
         type: string
       package-os:
         description: >-
           The packaging-smoke matrix as a JSON array of runner labels: for
-          `full`, ubuntu-latest and windows-2025 in the pr tier, macos-15 in
-          the post tier, all three in tier all.
+          `full`, ubuntu-latest and windows-2025 in the pr tier, those two
+          and macos-15 in tier all.
         required: true
         type: string
       drive-os:
         description: >-
           The drive matrix as a JSON array of runner labels: for `full`,
-          ubuntu-latest and windows-2025 in the pr tier, ubuntu-24.04-arm,
-          windows-11-arm and macos-15 in the post tier, all five in tier all.
+          ubuntu-latest and windows-2025 in the pr tier, all five in tier
+          all.
         required: true
         type: string
 
@@ -128,8 +121,8 @@ jobs:
   # timeout-minutes caps a launch that never exits (the smoke steps open real
   # windows) at well above the ~9 min this job's slowest arch takes; without it
   # a hung window would burn the 6-hour default.
-  # The legs arrive as `test-os`, which carries the tier: a pull request runs
-  # the two x64 legs, master the other four after the merge.
+  # The legs arrive as `test-os`, which carries the tier: tier `pr` runs the
+  # two x64 legs, tier `all` all six.
   test:
     name: gui build + test (${{ matrix.os }})
     if: inputs.gui == 'true' && inputs.test-os != '[]'
@@ -159,12 +152,11 @@ jobs:
           shared-key: gui-build
           # Cache write-discipline (wgpu): PR-branch saves are invisible to
           # every other PR, so only master runs (pushes + the sweep) save; PRs
-          # restore the master-seeded cache. A `post` push runs only this
-          # job's aarch64 and macOS legs, so a pull request's x64 legs here,
-          # in the drive and in the packaging smoke restore what the last
-          # tier-`all` master run saved. Their key cannot move without such a
-          # run: a push that changes a key input runs tier `all`
-          # (classify-diff.ps1's CacheInputs).
+          # restore the master-seeded cache. A verified push whose key inputs
+          # changed runs this job's x64 legs to save them (classify-diff.ps1's
+          # BuildInputs), and the drive and the packaging smoke restore those;
+          # the other legs save in the sweep, and until then restore the
+          # nearest older key.
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # `fallback: none` on every install-action step here: install only from the
@@ -219,9 +211,9 @@ jobs:
           }
           if ($p.ExitCode -ne 0) { throw "--version exited $($p.ExitCode)" }
 
-      # Every leg uploads its release binary — a pull request's two x64 legs,
-      # and on master after the merge the aarch64 and macOS legs this project
-      # has no hardware for — so any increment can be hand-tested on real
+      # Every leg uploads its release binary — in tier `all` including the
+      # aarch64 and macOS legs this project has no hardware for — so any
+      # increment can be hand-tested on real
       # machines without any release machinery. Short retention: these are
       # throwaway smoke builds, not distribution.
       - name: Upload the release binary (short-retention artifact)
@@ -348,11 +340,11 @@ jobs:
   # moved to sweep.yml + the release-tag leg; see the header.)
   checks:
     name: gui checks (lint + coverage + deny)
-    if: inputs.gui == 'true' && inputs.tier != 'post'
+    if: inputs.gui == 'true'
     # One Linux runner, arch-invariant verdict — arm64 (rationale in core.yml).
     # The snapshot ties this job's coverage step runs are pinned per OS FAMILY
     # and hold across arches within one, which is what `gui build + test`
-    # asserts on its ubuntu-latest leg and, after the merge, its
+    # asserts on its ubuntu-latest leg and, in tier `all`, its
     # ubuntu-24.04-arm leg.
     runs-on: ubuntu-24.04-arm
     steps:
@@ -449,7 +441,7 @@ jobs:
   # sweep fires every area and so still runs this every 6 days.
   msrv:
     name: gui msrv
-    if: inputs.deps == 'true' && inputs.tier != 'post'
+    if: inputs.deps == 'true'
     # One Linux runner, arch-invariant verdict — arm64 (rationale in core.yml).
     runs-on: ubuntu-24.04-arm
     steps:
@@ -474,8 +466,8 @@ jobs:
   # pattern core.yml's pkg job uses for the CLI's .deb/.rpm. One leg per OS
   # family: the packaging logic is arch-independent (the release lane's
   # native arm legs run the identical scripts; its check script asserts the
-  # arm64 MSI's platform tag there). The legs arrive as `package-os`: a pull
-  # request packages for Linux and Windows, master for macOS after the merge.
+  # arm64 MSI's platform tag there). The legs arrive as `package-os`: tier
+  # `pr` packages for Linux and Windows, tier `all` for macOS too.
   package:
     name: gui packaging smoke (${{ matrix.os }})
     if: inputs.full == 'true' && inputs.package-os != '[]'
@@ -565,11 +557,10 @@ jobs:
   # if a leg ever flakes for environment reasons, fix the harness (the
   # scripts already handle window polling and capture pre-authorization) or
   # deliberately re-soften — never a silent retry loop. The legs arrive as
-  # `drive-os`: pull requests drive the two x64 legs (ubuntu-latest +
+  # `drive-os`: tier `pr` drives the two x64 legs (ubuntu-latest +
   # windows-2025, the proven display recipes — xvfb + lavapipe, DX12 WARP),
-  # and master drives the arm legs and macos-15 after the merge, where a red
-  # leg files ci.yml's rolling master issue — the ~9.5 min windows-11-arm leg
-  # paced every pull-request run before it left the pull request. Known
+  # and tier `all` the arm legs and macos-15 too — the ~9.5 min
+  # windows-11-arm leg would otherwise pace every pull-request run. Known
   # macos-15 failure modes (residual risks, not reasons to soften): the
   # paravirtual Metal path has no software fallback, and the injected walk
   # carries the Sequoia screen-capture re-approval residual. macos-15-intel is
@@ -725,9 +716,9 @@ jobs:
   # the column order gui-drive-mosaic.ps1 draws) — the rendered windows at a
   # glance without opening each gallery artifact. Fan-in over the leg uploads;
   # `!cancelled()` so a red leg still yields the partial evidence (a missing
-  # shot renders as a labelled dark tile — a pull request or a master push
-  # drives only its own tier's legs, so the other tier's tiles are dark by
-  # design; only zero shots fails, by which point the legs have already
+  # shot renders as a labelled dark tile — tier `pr` drives only the x64
+  # legs, so the other legs' tiles are dark by design; only zero shots
+  # fails, by which point the legs have already
   # reddened the run). Gated with `drive` on the same two inputs: with no
   # drive legs there is nothing to compose, and zero shots would fail. A
   # WINDOWS runner because the composer is System.Drawing (GDI+) with the

@@ -14,10 +14,8 @@ name: wasm
 # of the two areas passed through as inputs, and each job below keys on its
 # own input: `wasm` (a crate-dir change, or a core change via the encoded
 # path-dep edge — root-Cargo.lock-only bumps excluded) runs the gate job, and
-# `deps` runs the msrv job. Both jobs are `pr`-tier (ci.yml's header carries
-# the tiers): each tests the `tier` input on top of its area and skips on a
-# `post` run, whose tree already passed them on the pull request. The sweep
-# re-runs everything ungated every 6 days through the same orchestrator (its
+# `deps` runs the msrv job. Both are single-leg jobs, so the tier (ci.yml's
+# header) does not reach them. The sweep re-runs everything ungated every 6 days through the same orchestrator (its
 # plan fires every area). Trigger/concurrency policy is the caller's; the
 # gate still deliberately NEVER runs on tags, so its build caches are never a
 # publishing-time cache-poisoning vector (the tag-driven npm publish lives
@@ -41,10 +39,6 @@ on:
         description: The dependency graph or the audit policy changed.
         required: true
         type: string
-      tier:
-        description: The run's tier — pr, post or all (see ci.yml's header).
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -60,7 +54,7 @@ env:
 jobs:
   gate:
     name: wasm gate (build + size + parity)
-    if: inputs.wasm == 'true' && inputs.tier != 'post'
+    if: inputs.wasm == 'true'
     # x64: two steps below need Google Chrome and chromedriver, and the arm64
     # Ubuntu runner image ships neither (its browser set is Firefox +
     # geckodriver; CHROMEWEBDRIVER is empty there). `msrv` below stays beside
@@ -100,9 +94,9 @@ jobs:
           workspaces: crates/bdinfo-rs-wasm
           # Cache write-discipline (wgpu): PR-branch saves are invisible to
           # every other PR, so only master runs save; PRs restore the
-          # master-seeded cache. This `pr`-tier job runs on master in tier
-          # `all` only, which a push that changes a cache key input always
-          # gets (see ci.yml's header).
+          # master-seeded cache. A verified push runs this job only when it
+          # changes a cache key input, which is exactly when the key moves
+          # (see ci.yml's header).
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # The installed wasm-bindgen-cli MUST equal the wasm-bindgen version
@@ -271,7 +265,7 @@ jobs:
   # sweep fires every area and so still runs this every 6 days.
   msrv:
     name: wasm msrv
-    if: inputs.deps == 'true' && inputs.tier != 'post'
+    if: inputs.deps == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
