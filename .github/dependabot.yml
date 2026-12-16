@@ -1,44 +1,54 @@
-# Dependabot — version updates are PARKED. Every entry below carries
-# `open-pull-requests-limit: 0`, which GitHub documents as the switch that
-# stops an entry opening version-update PRs while leaving its security updates
-# running, so Dependabot opens no routine bump PR at all. The six entries are
-# to be regrouped into one combined daily PR; until then the `schedule` and
-# `groups` blocks below are inert. Security advisories are not throttled by
-# this: Dependabot security updates (enabled repo-side) and the audit.yml
-# workflow still react to RustSec / GitHub advisories.
+# Dependabot version updates: ONE pull request a day for every dependency set
+# in the repository. The six entries below all join the multi-ecosystem group
+# `dependencies`, which carries the schedule and the commit message, so
+# Dependabot gathers the day's updates across the three cargo workspaces
+# beside the root one, the browser package's npm tree and the GitHub Actions
+# pins into a single pull request. One pull request a day keeps a release
+# starting from that day's dependencies, while CI runs once for the day's
+# bumps instead of once per dependency set. Security updates are separate and
+# immediate: Dependabot security updates (enabled repo-side) and the daily
+# audit.yml workflow both react to RustSec and GitHub advisories.
+#
+# Commit message: master is squash-merged, and the conventional gate
+# (conventional.yml) lints the pull request title and every commit, so
+# Dependabot's default "Bump ..." subject is rejected. The group emits
+# `build(deps): ...` instead; `build` is a no-bump type, so a dependency pull
+# request never drives a release on its own. A multi-ecosystem group accepts
+# `commit-message` only at group level, so the GitHub Actions bumps share the
+# `build` prefix.
+#
+# Labels: a group's labels and an entry's labels add up on the pull request.
 #
 # There is deliberately no `docker` ecosystem: the Dockerfile is `FROM scratch`
 # (it ships the prebuilt release binary, no base image), so there is no image
 # tag or digest for Dependabot to bump. The docker GitHub Actions used by
-# docker.yml are covered by the github-actions ecosystem below.
+# docker.yml are covered by the github-actions entry below.
 version: 2
-updates:
-  - package-ecosystem: cargo
-    directory: "/"
+
+multi-ecosystem-groups:
+  dependencies:
     schedule:
       interval: daily
-    open-pull-requests-limit: 0
-    groups:
-      cargo-dependencies:
-        patterns: ["*"]
-    # Bump INDIRECT (transitive) deps too, not just the direct ones named in
-    # Cargo.toml. Dependabot's default version-update policy is direct-only
-    # (transitive deps move solely on a security advisory), so routine
-    # transitive-only Cargo.lock patch bumps (quote/syn/cc/memchr/wasip2…) drift
-    # silently between direct-dep PRs — neither this nor version-freshness.yml
-    # (which delegates cargo to Dependabot) would catch them. `all` = direct +
-    # indirect, folded into the same grouped PR.
-    allow:
-      - dependency-type: "all"
-    labels: [dependencies]
-    # master is squash-merged and the conventional gate (conventional.yml) lints
-    # the PR title AND every commit, so Dependabot's default "Bump ..." subject is
-    # rejected. Emit a Conventional Commit instead — `build(deps): bump ...` (cargo
-    # deps are build inputs; the deps/deps-dev scope comes from include: scope).
-    # `build` is a no-bump type, so a dependency PR never drives a release on its own.
     commit-message:
       prefix: build
       include: scope
+
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
+    # Bump INDIRECT (transitive) deps too, not just the direct ones named in
+    # Cargo.toml. Dependabot's default version-update policy is direct-only
+    # (transitive deps move solely on a security advisory), so routine
+    # transitive-only Cargo.lock patch bumps (quote/syn/cc/memchr/wasip2…) would
+    # drift silently between direct-dep updates — neither this nor
+    # version-freshness.yml (which delegates cargo to Dependabot) would catch
+    # them. `all` = direct + indirect. The same holds for every cargo entry
+    # below.
+    allow:
+      - dependency-type: "all"
+    labels: [dependencies]
 
   - package-ecosystem: github-actions
     # "/" reaches the workflow files under .github/workflows plus a root-level
@@ -49,98 +59,52 @@ updates:
     directories:
       - "/"
       - "/.github/actions/*"
-    schedule:
-      interval: daily
-    open-pull-requests-limit: 0
-    groups:
-      github-actions:
-        patterns: ["*"]
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     labels: [dependencies, ci]
-    # Same reason as cargo above: produce `ci(deps): bump ...` so the squash subject
-    # and the commit both pass the conventional gate. `ci` is a no-bump type too.
-    commit-message:
-      prefix: ci
-      include: scope
 
   # The in-browser wasm crate (crates/bdinfo-rs-wasm) is an INDEPENDENT workspace
   # (its own Cargo.lock, `exclude`d from the root), so the `/` cargo entry above
-  # never sees its deps — yet wasm-bindgen / js-sys / web-sys are compiled into the
-  # shipped `.wasm`. Watch them here with the same `build(deps):` no-bump subject
-  # (cargo deps are build inputs), so the squash subject + commit pass the gate.
+  # never sees its deps — yet wasm-bindgen / js-sys / web-sys are compiled into
+  # the shipped `.wasm`.
   - package-ecosystem: cargo
     directory: "/crates/bdinfo-rs-wasm"
-    schedule:
-      interval: daily
-    open-pull-requests-limit: 0
-    groups:
-      wasm-cargo-dependencies:
-        patterns: ["*"]
-    # Transitive deps too (see the root cargo entry): direct-only is the default,
-    # so the wasm-bindgen / js-sys / web-sys transitive tree would otherwise miss
-    # routine patch bumps. `all` = direct + indirect, in the same grouped PR.
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     allow:
       - dependency-type: "all"
     labels: [dependencies]
-    commit-message:
-      prefix: build
-      include: scope
 
   # The browser package's npm devDependencies (binaryen / typescript / biome /
   # playwright-core) — the toolchain that builds, lints, and parity-tests the
-  # published @bdinfo-rs/wasm package. `build(deps):` (no-bump) keeps the squash
-  # subject + every commit conventional, exactly like the cargo entries.
+  # published @bdinfo-rs/wasm package.
   - package-ecosystem: npm
     directory: "/crates/bdinfo-rs-wasm/web"
-    schedule:
-      interval: daily
-    open-pull-requests-limit: 0
-    groups:
-      wasm-web-dependencies:
-        patterns: ["*"]
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     labels: [dependencies]
-    commit-message:
-      prefix: build
-      include: scope
 
   # The native desktop GUI (crates/bdinfo-rs-gui) is ALSO an independent
   # workspace (its own Cargo.lock, `exclude`d from the root), so the `/` cargo
   # entry never sees its deps — yet iced / wgpu / winit / cosmic-text are
-  # compiled into the shipped binary. Watch them here with the same
-  # `build(deps):` no-bump subject as the other cargo entries.
+  # compiled into the shipped binary.
   - package-ecosystem: cargo
     directory: "/crates/bdinfo-rs-gui"
-    schedule:
-      interval: daily
-    open-pull-requests-limit: 0
-    groups:
-      gui-cargo-dependencies:
-        patterns: ["*"]
-    # Transitive deps too (see the root cargo entry): direct-only is the
-    # default, so the large iced/wgpu/winit transitive tree would otherwise
-    # miss routine patch bumps. `all` = direct + indirect, in one grouped PR.
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     allow:
       - dependency-type: "all"
     labels: [dependencies]
-    commit-message:
-      prefix: build
-      include: scope
 
-  # The fuzz harness (fuzz/) is ALSO an independent workspace (`exclude`d from the
-  # root, its own Cargo.lock), so the `/` cargo entry never sees libfuzzer-sys / arbitrary
-  # and their transitive tree. These never ship (dev-only adversarial amplifier) but
-  # still want advisory coverage + freshness like the wasm crate. `build(deps):`
-  # (no-bump) keeps the squash subject + commit conventional.
+  # The fuzz harness (fuzz/) is ALSO an independent workspace (`exclude`d from
+  # the root, its own Cargo.lock), so the `/` cargo entry never sees
+  # libfuzzer-sys / arbitrary and their transitive tree. These never ship
+  # (dev-only adversarial amplifier) but still want freshness like the wasm
+  # crate.
   - package-ecosystem: cargo
     directory: "/fuzz"
-    schedule:
-      interval: daily
-    open-pull-requests-limit: 0
-    groups:
-      fuzz-cargo-dependencies:
-        patterns: ["*"]
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
     allow:
       - dependency-type: "all"
     labels: [dependencies, fuzz]
-    commit-message:
-      prefix: build
-      include: scope
